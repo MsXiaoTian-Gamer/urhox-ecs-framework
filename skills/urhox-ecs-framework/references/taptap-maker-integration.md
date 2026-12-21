@@ -60,7 +60,7 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
 ## TapTap 制造构建与验收检查
 
 1. 使用当前环境已配置的 TapTap Maker MCP 构建工具（如 `maker_build_current_directory`）或已安装的本地 CLI 触发构建与预览。如需手动安装或首次联网拉取 CLI 包，**必须先征得用户明确同意**，再由用户执行（不要使用 `npx -y` 静默下载并执行 npm 包）。
-2. 试玩后务必检查运行日志（云端环境查看 `/opt/log/dev/user_script.log`，联网项目服务端另查 `/opt/log/dev/server_user_script.log`；本地预览则查看本地运行时日志）：
+2. 试玩后务必通过 TapTap 制造的预览/调试日志面板（或平台提供的日志工具，不要读取工作区以外的文件路径）检查运行时输出：
    - 确认无 `nil value`、无组件越界、无 `CreateChild` 参数错误。
    - 确认同屏实体达到设计上限时无明显掉帧或 GC 卡顿。
 

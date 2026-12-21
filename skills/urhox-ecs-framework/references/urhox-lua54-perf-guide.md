@@ -96,4 +96,4 @@ end
 | ECS 逻辑 + 碰撞耗时 | `< 4.0 ms` | 对 `fixed_update` 与 `collision` 阶段分别计时 |
 | 稳态每帧 GC 增量 | `< 2 KB/frame` | 连续 300 帧记录 `collectgarbage("count")` 差值 |
 | 同屏 1,000 实体碰撞查询 | `< 1.5 ms` | 确认 `SpatialHash` 的 `cellSize` 为实体直径的 2-4 倍 |
-| 运行时日志报错 | `0 errors` | 检查云端运行日志 `/opt/log/dev/user_script.log`（联网服务端另查 `/opt/log/dev/server_user_script.log`）或本地预览日志 |
+| 运行时日志报错 | `0 errors` | 通过 TapTap 制造预览/调试日志面板检查运行时输出 |

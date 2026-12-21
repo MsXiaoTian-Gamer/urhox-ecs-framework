@@ -54,8 +54,17 @@
 
 ## 演示视频
 
-- [游戏实战性能对比演示（urhox_ecs_game_demo_compare.mp4）](docs/urhox_ecs_game_demo_compare.mp4)
-- [ECS 性能基准演示（urhox_ecs_perf_demo.mp4）](docs/urhox_ecs_perf_demo.mp4)
+### 1. 游戏实战性能对比演示
+
+https://github.com/user-attachments/assets/5ba2b958-eaff-45f6-9d69-007049095097
+
+（本地文件：[`docs/urhox_ecs_game_demo_compare.mp4`](docs/urhox_ecs_game_demo_compare.mp4)）
+
+### 2. ECS 性能基准演示
+
+https://github.com/user-attachments/assets/2afcf934-4dba-445a-b077-d64e3a16c81f
+
+（本地文件：[`docs/urhox_ecs_perf_demo.mp4`](docs/urhox_ecs_perf_demo.mp4)）
 
 ## 安装与使用
 

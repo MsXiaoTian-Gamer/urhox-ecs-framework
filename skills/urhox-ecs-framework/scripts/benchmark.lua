@@ -1,6 +1,6 @@
 --- UrhoX ECS Performance Benchmark (Lua 5.4)
 --- Run with: lua5.4 skills/urhox-ecs-framework/scripts/benchmark.lua
---- Or require/dofile inside an UrhoX startup hook.
+--- Or copy into your project scripts folder and call require("benchmark") in an UrhoX startup hook (dofile() is unavailable in UrhoX).
 
 package.path = "./skills/urhox-ecs-framework/assets/?.lua;./assets/?.lua;./scripts/?.lua;" .. package.path
 

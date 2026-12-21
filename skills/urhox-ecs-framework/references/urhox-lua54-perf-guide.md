@@ -42,12 +42,20 @@ end
 
 Data-Oriented SoA 写法：
 ```lua
--- 快：全是紧凑数组（Array Part），无哈希冲突，局部引用消除表查找
-local px, py = pos.x, pos.y
+-- 快：全是紧凑数组（Array Part），通过 sparse 按实体 ID 对齐两个独立 SoA 存储的下标
+-- 注意：pos 与 vel 是两个独立存储，增删组件（Swap-and-Pop）后顺序可能不同，不可共用同一个 i
+local ids = vel.dense
 local vx, vy = vel.vx, vel.vy
-for i = 1, n do
-    px[i] = px[i] + vx[i] * dt
-    py[i] = py[i] + vy[i] * dt
+local px, py = pos.x, pos.y
+local pSparse = pos.sparse
+local pDense = pos.dense
+for i = 1, vel.count do
+    local id = ids[i]
+    local pi = pSparse[id & 0xFFFFFF]
+    if pi and pDense[pi] == id then
+        px[pi] = px[pi] + vx[i] * dt
+        py[pi] = py[pi] + vy[i] * dt
+    end
 end
 ```
 

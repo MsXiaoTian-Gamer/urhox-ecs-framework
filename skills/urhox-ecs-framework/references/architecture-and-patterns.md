@@ -53,20 +53,24 @@ SparseSet 删除第 `i` 个元素时，会把末尾第 `count` 个元素搬到�
 - 在 `fixed_update` / `collision` 中调用 `world:destroyDeferred(e)`。
 - 在 `cleanup` 阶段统一 `world:flush()`。
 
-### 零 GC 帧内事件缓冲
-伤害数字、音效触发、爆炸粒子等瞬时事件，不要用发布-订阅闭包广播，改用轻量数组队列：
+### 零 GC 帧内事件缓冲（`ECS.Events`）
+伤害数字、音效触发、爆炸粒子等瞬时事件，不要用发布-订阅闭包广播，直接使用内置的 `ECS.Events`：
 
 ```lua
--- 写入事件（复用预分配表或并行数组）
-events.count = events.count + 1
-local k = events.count
-events.type[k] = EVENT_HIT
-events.x[k] = hitX
-events.y[k] = hitY
-events.value[k] = dmg
+local events = ECS.Events.new({ maxEvents = 1024 })
+local EVENT_HIT = 1
 
--- 消费完毕后仅重置计数，零 GC
-events.count = 0
+-- 写入事件（零 Table 分配）
+events:push(EVENT_HIT, hitX, hitY, dmg, targetId)
+
+-- 消费事件
+for i = 1, events.count do
+    local t, x, y, dmg = events.type[i], events.a[i], events.b[i], events.c[i]
+    -- ...
+end
+
+-- 消费完毕后 O(1) 清空，零 GC
+events:clear()
 ```
 
 ## 5. 2D 与 3D 桥接策略

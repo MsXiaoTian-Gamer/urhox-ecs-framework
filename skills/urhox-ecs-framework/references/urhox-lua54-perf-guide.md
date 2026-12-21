@@ -58,7 +58,23 @@ end
 每次在 Lua 中调用 `node:GetPosition()` 或 `node:SetPosition(...)` 都会跨越 Lua/C++ 绑定层。
 
 - **不要把 UrhoX Node 当作状态存储**：不要每帧 `local p = node:GetPosition(); p.x = p.x + dx; node:SetPosition(p)`。正确做法是在 Lua SoA 里完成全部物理与逻辑计算，最后只在 `render_sync` 阶段向 UrhoX Node 写入一次结果。
-- **2D 大量同屏优先 NanoVG 批绘制**：1,000 颗子弹用 1,000 个 UrhoX `Node` + `StaticSprite2D` 会显著增加场景树遍历成本；改用 NanoVG 在单个绘制回调中直接读取 ECS 的 `pos.x / pos.y` 数组绘制，可轻松稳定 60 FPS。
+- **2D 大量同屏优先 NanoVG 单路径批绘制**：
+  - 1,000 颗子弹不要用 1,000 个 UrhoX `Node`，也不要对每颗子弹单独 `nvgBeginPath() + nvgFill()` 或调用 `nvgRGBA(...)`。
+  - 正确做法是**缓存颜色对象 + 同类同色实体合并为单次 `nvgBeginPath() / nvgFill()`**（可直接使用 `Bridge2D:drawNanoVGCircleBatch`），绘制开销可再降 5x-15x：
+    ```lua
+    local COLOR_BULLET = nvgRGBA(255, 220, 90, 255) -- 初始化时缓存一次
+    nvgBeginPath(vg)
+    for i = 1, bullets.count do
+        local pi = pSparse[bIds[i] & 0xFFFFFF]
+        if pi then
+            nvgCircle(vg, px[pi], py[pi], 4.0)
+        end
+    end
+    nvgFillColor(vg, COLOR_BULLET)
+    nvgFill(vg)
+    ```
+- **高刷屏定步长渲染插值（90 / 120 Hz 手机）**：
+  - 物理与逻辑固定 `1/60s` 运行，在 `render_sync` 阶段利用 `local alpha = world:getAlpha()` 对 `prevX/prevY` 与 `x/y` 做线性插值，消除 120Hz 屏幕上的微抖动。
 - **3D 节点必须用 `LOCAL` 模式池化**：
   - `scene:CreateChild("Enemy", LOCAL)` 避免默认的 `REPLICATED` 模式开销。
   - 回收节点时调用 `node:SetEnabled(false)` 并移出视野，不要 `node:Remove()` 后再 `CreateChild()`。

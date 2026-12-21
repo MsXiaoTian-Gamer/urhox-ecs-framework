@@ -8,7 +8,13 @@ local ECS = require("ecs.init")
 
 local ENTITY_COUNT = 5000
 local FRAMES = 120
+local CHURN_PER_FRAME = 100
 local DT = 1.0 / 60.0
+
+local math_floor = math.floor
+local math_cos = math.cos
+local math_sin = math.sin
+local math_max = math.max
 
 local function runBenchmark()
     collectgarbage("collect")
@@ -29,8 +35,8 @@ local function runBenchmark()
     for i = 1, ENTITY_COUNT do
         local e = world:spawn()
         local angle = (i * 0.6180339) * 6.2831853
-        world:setSoA("pos", e, (i % 100) * 12.0, math.floor(i / 100) * 12.0)
-        world:setSoA("vel", e, math.cos(angle) * 120.0, math.sin(angle) * 120.0)
+        world:setSoA("pos", e, (i % 100) * 12.0, math_floor(i / 100) * 12.0)
+        world:setSoA("vel", e, math_cos(angle) * 120.0, math_sin(angle) * 120.0)
         world:setSoA("col", e, 10.0)
     end
     local spawnMs = (os.clock() - t0) * 1000.0
@@ -90,12 +96,37 @@ local function runBenchmark()
 
     local avgFrameMs = elapsedMs / FRAMES
     local kbPerFrame = (memAfter - memBefore) / FRAMES
+    local activeCells, cachedBuckets, maxBucket = grid:stats()
+
+    -- 3. Spawn + destroyDeferred + flush churn benchmark (simulates bullet/enemy turnover)
+    collectgarbage("collect")
+    local churnMemBefore = collectgarbage("count")
+    local t2 = os.clock()
+    for f = 1, FRAMES do
+        local pos = world:getSoA("pos")
+        local ids = pos.dense
+        for k = 1, CHURN_PER_FRAME do
+            world:destroyDeferred(ids[k])
+        end
+        world:flush()
+        for k = 1, CHURN_PER_FRAME do
+            local e = world:spawn()
+            local angle = ((f * 13 + k) * 0.6180339) * 6.2831853
+            world:setSoA("pos", e, (k % 10) * 100.0, (f % 10) * 100.0)
+            world:setSoA("vel", e, math_cos(angle) * 120.0, math_sin(angle) * 120.0)
+            world:setSoA("col", e, 10.0)
+        end
+    end
+    local churnElapsedMs = (os.clock() - t2) * 1000.0
+    local churnMemAfter = collectgarbage("count")
 
     print("=== UrhoX ECS Benchmark ===")
     print(string.format("Entities:        %d", ENTITY_COUNT))
     print(string.format("Spawn time:      %.2f ms", spawnMs))
-    print(string.format("Avg frame time:  %.3f ms (%.1f FPS budget)", avgFrameMs, 1000.0 / math.max(avgFrameMs, 0.001)))
+    print(string.format("Avg frame time:  %.3f ms (%.1f FPS budget)", avgFrameMs, 1000.0 / math_max(avgFrameMs, 0.001)))
     print(string.format("Steady GC delta: %.3f KB/frame", kbPerFrame))
+    print(string.format("Churn (%d/f):   %.3f ms/frame | GC delta %.3f KB/frame", CHURN_PER_FRAME, churnElapsedMs / FRAMES, (churnMemAfter - churnMemBefore) / FRAMES))
+    print(string.format("Grid stats:      active=%d cached=%d maxBucket=%d", activeCells, cachedBuckets, maxBucket))
     print(string.format("Neighbor hits:   %d", totalNeighbors))
 end
 

@@ -14,6 +14,10 @@ local GEN_MASK = 0xFFFFFF
 
 local table_sort = table.sort
 
+local function compareSystemOrder(a, b)
+    return a.order < b.order
+end
+
 local DEFAULT_PHASES = {
     "input",
     "fixed_update",
@@ -43,6 +47,7 @@ function World.new(opts)
         fixedDt = opts.fixedDt or (1.0 / 60.0),
         maxSubSteps = opts.maxSubSteps or 4,
         accumulator = 0.0,
+        alpha = 0.0,
 
         nextIndex = 0,
         aliveCount = 0,
@@ -59,7 +64,10 @@ function World.new(opts)
         storeList = {},     -- flat array of all SparseSet stores
         storeCount = 0,
 
-        pendingDestroy = {},
+        -- Ping-pong buffers so destroyDeferred() called inside onDestroy hooks is never lost.
+        pendingA = {},
+        pendingB = {},
+        pendingDestroy = nil,
         pendingDestroySet = {},
         pendingDestroyCount = 0,
 
@@ -68,6 +76,8 @@ function World.new(opts)
 
         phases = {},        -- phaseName -> { { fn = fn, order = n }, ... }
     }, World)
+
+    self.pendingDestroy = self.pendingA
 
     for i = 1, #DEFAULT_PHASES do
         self.phases[DEFAULT_PHASES[i]] = {}
@@ -111,6 +121,11 @@ function World:isAlive(entityId)
         return false
     end
     return ((entityId >> 24) & GEN_MASK) == self.generations[idx]
+end
+
+--- Return fixed-timestep interpolation alpha in [0, 1) for smooth rendering on high-Hz screens.
+function World:getAlpha()
+    return self.alpha
 end
 
 --- Return current live entity count.
@@ -183,28 +198,34 @@ function World:destroy(entityId)
     return true
 end
 
---- Execute all queued deferred destructions.
+--- Execute all queued deferred destructions safely.
+--- Uses ping-pong buffers so destroyDeferred() calls triggered inside onDestroy hooks
+--- are preserved and drained cleanly (capped at 8 passes to guard against cycles).
 function World:flush()
-    local count = self.pendingDestroyCount
-    if count == 0 then
-        return 0
-    end
-
-    local queue = self.pendingDestroy
+    local totalDestroyed = 0
+    local passes = 0
     local set = self.pendingDestroySet
-    local destroyed = 0
 
-    for i = 1, count do
-        local id = queue[i]
-        queue[i] = nil
-        set[id] = nil
-        if self:destroy(id) then
-            destroyed = destroyed + 1
+    while self.pendingDestroyCount > 0 and passes < 8 do
+        passes = passes + 1
+        local count = self.pendingDestroyCount
+        local active = self.pendingDestroy
+
+        -- Swap to the idle buffer BEFORE invoking destroy hooks.
+        self.pendingDestroy = (active == self.pendingA) and self.pendingB or self.pendingA
+        self.pendingDestroyCount = 0
+
+        for i = 1, count do
+            local id = active[i]
+            active[i] = nil
+            set[id] = nil
+            if self:destroy(id) then
+                totalDestroyed = totalDestroyed + 1
+            end
         end
     end
 
-    self.pendingDestroyCount = 0
-    return destroyed
+    return totalDestroyed
 end
 
 -- ============================================================================
@@ -244,9 +265,9 @@ function World:getSoA(name)
     return self.soaStores[name]
 end
 
---- Add or overwrite an entity's SoA component values by positional args matching fields.
+--- Add or overwrite an entity's SoA component values by positional args matching fields (up to 8 fields).
 --- Returns the dense index inside the SoA store.
-function World:setSoA(name, entityId, v1, v2, v3, v4, v5, v6)
+function World:setSoA(name, entityId, v1, v2, v3, v4, v5, v6, v7, v8)
     local store = self.soaStores[name]
     local idx = entityId & INDEX_MASK
     local pos = store.sparse[idx]
@@ -255,6 +276,8 @@ function World:setSoA(name, entityId, v1, v2, v3, v4, v5, v6)
         store.count = pos
         store.dense[pos] = entityId
         store.sparse[idx] = pos
+    else
+        store.dense[pos] = entityId
     end
 
     local fields = store.fields
@@ -265,15 +288,33 @@ function World:setSoA(name, entityId, v1, v2, v3, v4, v5, v6)
     if fc >= 4 then store[fields[4]][pos] = v4 end
     if fc >= 5 then store[fields[5]][pos] = v5 end
     if fc >= 6 then store[fields[6]][pos] = v6 end
+    if fc >= 7 then store[fields[7]][pos] = v7 end
+    if fc >= 8 then store[fields[8]][pos] = v8 end
     return pos
 end
 
---- Remove an entity from a SoA store using O(1) swap-and-pop.
+--- Safe generation-checked lookup of an entity's dense index inside a SoA store (or nil if absent/stale).
+function World:getSoAIndex(name, entityId)
+    local store = self.soaStores[name]
+    if not store or not entityId then
+        return nil
+    end
+    local pos = store.sparse[entityId & INDEX_MASK]
+    if pos and store.dense[pos] == entityId then
+        return pos
+    end
+    return nil
+end
+
+--- Remove an entity from a SoA store using O(1) swap-and-pop (generation-checked).
 function World:removeSoA(name, entityId)
     local store = self.soaStores[name]
+    if not store or not entityId then
+        return false
+    end
     local idx = entityId & INDEX_MASK
     local pos = store.sparse[idx]
-    if not pos then
+    if not pos or store.dense[pos] ~= entityId then
         return false
     end
     self:_removeSoAAt(store, idx, pos)
@@ -346,36 +387,45 @@ function World:setComponent(name, entityId, value)
         store.count = pos
         store.dense[pos] = entityId
         store.sparse[idx] = pos
+    else
+        store.dense[pos] = entityId
     end
     store.data[pos] = value
     return pos
 end
 
---- Get a component value from a SparseSet store (or nil if absent).
+--- Get a component value from a SparseSet store (generation-checked; nil if absent/stale).
 function World:getComponent(name, entityId)
     local store = self.stores[name]
-    local pos = store.sparse[entityId & INDEX_MASK]
-    if not pos then
+    if not store or not entityId then
         return nil
     end
-    return store.data[pos]
+    local pos = store.sparse[entityId & INDEX_MASK]
+    if pos and store.dense[pos] == entityId then
+        return store.data[pos]
+    end
+    return nil
 end
 
---- Fast existence check for either a SparseSet store or a SoA store.
+--- Fast existence check for either a SparseSet store or a SoA store (generation-checked).
 function World:has(name, entityId)
     local store = self.soaStores[name] or self.stores[name]
-    if not store then
+    if not store or not entityId then
         return false
     end
-    return store.sparse[entityId & INDEX_MASK] ~= nil
+    local pos = store.sparse[entityId & INDEX_MASK]
+    return pos ~= nil and store.dense[pos] == entityId
 end
 
---- Remove a component from a SparseSet store using O(1) swap-and-pop.
+--- Remove a component from a SparseSet store using O(1) swap-and-pop (generation-checked).
 function World:removeComponent(name, entityId)
     local store = self.stores[name]
+    if not store or not entityId then
+        return false
+    end
     local idx = entityId & INDEX_MASK
     local pos = store.sparse[idx]
-    if not pos then
+    if not pos or store.dense[pos] ~= entityId then
         return false
     end
     self:_removeStoreAt(store, idx, pos)
@@ -408,9 +458,22 @@ function World:addSystem(phase, fn, order)
         self.phases[phase] = list
     end
     list[#list + 1] = { fn = fn, order = order or 100 }
-    table_sort(list, function(a, b)
-        return a.order < b.order
-    end)
+    table_sort(list, compareSystemOrder)
+end
+
+--- Remove a previously registered system function from a phase.
+function World:removeSystem(phase, fn)
+    local list = self.phases[phase]
+    if not list then
+        return false
+    end
+    for i = #list, 1, -1 do
+        if list[i].fn == fn then
+            table.remove(list, i)
+            return true
+        end
+    end
+    return false
 end
 
 --- Execute all systems in a single phase.
@@ -427,7 +490,9 @@ end
 --- Advance the world by frame delta time using fixed-timestep accumulation.
 --- Runs: input -> fixed_update (0..maxSubSteps) -> collision -> cleanup -> render_sync
 function World:step(dt)
-    if dt > 0.1 then
+    if dt < 0.0 then
+        dt = 0.0
+    elseif dt > 0.1 then
         dt = 0.1
     end
 
@@ -447,12 +512,19 @@ function World:step(dt)
         steps = steps + 1
     end
 
+    -- Prevent unbounded spiral-of-death accumulation after long hitches.
+    if steps == maxSteps and acc > fixedDt then
+        acc = acc % fixedDt
+    end
+
     self.accumulator = acc
+    self.alpha = acc / fixedDt
     self:runPhase("render_sync", dt)
     return steps
 end
 
---- Reset all entities and component stores while keeping registered stores/systems.
+--- Reset all entities and component stores while keeping registered stores, systems,
+--- AND generation counters (so stale entity IDs from before restart stay invalid).
 function World:clearEntities()
     local hooks = self.destroyHooks
     if self.destroyHookCount > 0 then
@@ -466,34 +538,74 @@ function World:clearEntities()
         end
     end
 
+    -- Clear SoA stores in place to avoid churning large array tables on restart.
     for i = 1, self.soaCount do
         local store = self.soaList[i]
-        store.dense = {}
-        store.sparse = {}
-        store.count = 0
-        for f = 1, store.fieldCount do
-            store[store.fields[f]] = {}
+        local dense = store.dense
+        local sparse = store.sparse
+        local count = store.count
+        for k = 1, count do
+            local eid = dense[k]
+            dense[k] = nil
+            sparse[eid & INDEX_MASK] = nil
         end
+        for f = 1, store.fieldCount do
+            local arr = store[store.fields[f]]
+            for k = 1, count do
+                arr[k] = nil
+            end
+        end
+        store.count = 0
     end
 
+    -- Clear SparseSet stores in place.
     for i = 1, self.storeCount do
         local store = self.storeList[i]
-        store.dense = {}
-        store.data = {}
-        store.sparse = {}
+        local dense = store.dense
+        local data = store.data
+        local sparse = store.sparse
+        local count = store.count
+        for k = 1, count do
+            local eid = dense[k]
+            dense[k] = nil
+            data[k] = nil
+            sparse[eid & INDEX_MASK] = nil
+        end
         store.count = 0
     end
 
-    self.nextIndex = 0
+    -- Advance generations for every previously live slot and rebuild freeList.
+    -- Preserving generations guarantees stale IDs held by UI/timers return isAlive() == false.
+    local freeList = self.freeList
+    local oldFree = self.freeCount
+    for i = 1, oldFree do
+        freeList[i] = nil
+    end
+    local newFree = 0
+    for idx = self.nextIndex, 1, -1 do
+        local nextGen = self.generations[idx] + 1
+        if nextGen > GEN_MASK then
+            nextGen = 1
+        end
+        self.generations[idx] = nextGen
+        self.aliveFlags[idx] = false
+        newFree = newFree + 1
+        freeList[newFree] = idx
+    end
+    self.freeCount = newFree
     self.aliveCount = 0
-    self.generations = {}
-    self.aliveFlags = {}
-    self.freeList = {}
-    self.freeCount = 0
-    self.pendingDestroy = {}
-    self.pendingDestroySet = {}
+
+    -- Clear both ping-pong pending queues and set.
+    local pA, pB = self.pendingA, self.pendingB
+    for i = 1, #pA do pA[i] = nil end
+    for i = 1, #pB do pB[i] = nil end
+    local set = self.pendingDestroySet
+    for k in pairs(set) do set[k] = nil end
+    self.pendingDestroy = pA
     self.pendingDestroyCount = 0
+
     self.accumulator = 0.0
+    self.alpha = 0.0
 end
 
 return World

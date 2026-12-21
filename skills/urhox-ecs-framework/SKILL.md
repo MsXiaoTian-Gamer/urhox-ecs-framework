@@ -1,6 +1,8 @@
 ---
 name: urhox-ecs-framework
-description: Build and optimize high-performance Entity Component System (ECS) architectures for the UrhoX engine (Lua 5.4) and TapTap Maker games. Use whenever the user builds games with many entities (bullet hell, survivors, RTS, roguelike, physics swarms), optimizes UrhoX frame drops or Lua GC stutters, refactors OOP game loops into data-oriented ECS, or asks for UrhoX ECS architecture, SparseSet/SoA storage, spatial hashing, or UrhoX 2D/3D node pooling.
+version: 1.1.0
+updated: 2026-12-21
+description: Build and optimize high-performance Entity Component System (ECS) architectures for the UrhoX engine (Lua 5.4) and TapTap Maker games. Use whenever the user builds games with many entities (bullet hell, survivors, RTS, roguelike, physics swarms), optimizes UrhoX frame drops or Lua GC stutters, refactors OOP game loops into data-oriented ECS, or asks for UrhoX ECS architecture, SparseSet/SoA storage, spatial hashing, zero-GC event buffers, or UrhoX 2D/3D node pooling.
 ---
 # UrhoX High-Performance ECS Framework
 
@@ -25,12 +27,13 @@ A data-oriented, zero-GC-hotspot Entity Component System (ECS) architecture and 
 
 Copy or require the zero-dependency Lua 5.4 modules from `assets/ecs/` into the target project (for example under `scripts/ecs/`):
 
-- `assets/ecs/init.lua` - Unified module export (`World`, `Pool`, `SpatialHash`, `Bridge2D`, `Bridge3D`).
-- `assets/ecs/world.lua` - Generational Entity IDs, SparseSet and SoA component stores, deferred destruction (`destroyDeferred` + `flush`), and phased system scheduling.
+- `assets/ecs/init.lua` - Unified module export (`World`, `Pool`, `SpatialHash`, `Events`, `Bridge2D`, `Bridge3D`).
+- `assets/ecs/world.lua` - Generational Entity IDs, SparseSet and SoA stores (up to 8 fields), generation-checked lookups (`has`, `getComponent`, `getSoAIndex`), ping-pong deferred destruction (`destroyDeferred` + `flush`), generation-preserving `clearEntities()`, phased system scheduler (`addSystem` / `removeSystem`), and fixed-timestep interpolation `getAlpha()`.
 - `assets/ecs/pool.lua` - Zero-GC table/object pool with reset callbacks.
-- `assets/ecs/spatial_hash.lua` - Zero-GC 2D uniform grid spatial hash with integer cell keys and reusable buckets.
-- `assets/ecs/bridge_2d.lua` - UrhoX 2D render bridge supporting both NanoVG batch drawing (recommended for 500+ entities) and pooled `LOCAL` Sprite2D nodes.
-- `assets/ecs/bridge_3d.lua` - UrhoX 3D `LOCAL` Node pool bridge with reusable `Vector3` scratch objects.
+- `assets/ecs/spatial_hash.lua` - Zero-GC 2D uniform grid spatial hash with 64-bit packed integer cell keys (±1B cells), reusable buckets, `shrink()` memory reclamation, and `stats()` diagnostics.
+- `assets/ecs/events.lua` - Zero-GC SoA frame event buffer (`push`, `clear`, `reset`) for hits, damage popups, SFX, and VFX triggers.
+- `assets/ecs/bridge_2d.lua` - UrhoX 2D render bridge supporting NanoVG single-path batch drawing (`drawNanoVGCircleBatch`, recommended for 500+ entities) and pooled `LOCAL` Sprite2D nodes with `bindWorld()` / `releaseAll()`.
+- `assets/ecs/bridge_3d.lua` - UrhoX 3D `LOCAL` Node pool bridge with reusable `Vector3` / `Quaternion` scratch objects (position, yaw, optional scale) and `bindWorld()` / `releaseAll()`.
 
 Read detailed references when needed:
 
@@ -101,19 +104,24 @@ For bullet hell, survivors, or crowd separation, never write nested O(N^2) loops
 
 ### Step 4: Connect the UrhoX Render Bridge
 
-- **2D high-density (500+ bullets/enemies)**: Use `Bridge2D` in NanoVG mode. Iterate the `pos` SoA arrays directly inside your NanoVG draw callback. Zero UrhoX `Node` objects are created for bullets or enemies.
-- **2D sprite / 3D meshes**: Use `Bridge2D` Sprite2D mode or `Bridge3D`. Pre-warm node pools at scene startup (`bridge:prewarm(prefabKey, count)`). Sync only active entities each frame using reusable `Vector3` scratch userdata.
+- **2D high-density (500+ bullets/enemies)**: Use `Bridge2D` in NanoVG mode with **single-path batching** (`bridge:drawNanoVGCircleBatch(vg, world, "tag_bullet", "pos", 4.0, cachedColor)`). Always cache `nvgRGBA(...)` colors at module/init level and issue one `nvgBeginPath` / `nvgFill` per entity type instead of per entity. Zero UrhoX `Node` objects are created.
+- **2D sprite / 3D meshes**: Use `Bridge2D` Sprite2D mode or `Bridge3D`. Call `bridge:bindWorld(world)` once to wire automatic generation-safe node recycling on entity destroy, pre-warm pools at startup (`bridge:prewarm(prefabKey, count)`), and call `bridge:releaseAll()` on scene reset.
+- **Frame events (hits/damage/SFX)**: Use `ECS.Events.new({ maxEvents = 1024 })` to push scalar event payloads in collision/update systems, consume in VFX/UI/SFX systems, and call `events:clear()` once per frame (zero GC).
 
 ### Step 5: Verify Performance and Runtime Cleanliness
 
-1. Run `scripts/benchmark.lua` (in Lua 5.4 or inside UrhoX startup hook) to verify entity spawn, movement, spatial-hash query, and teardown budgets stay under target frame time (16.6 ms for 60 FPS).
-2. Check Lua memory delta over 600 frames (`collectgarbage("count")`). Steady-state frame allocation in hot loops should remain near 0 KB/frame.
-3. In TapTap Maker, build and inspect `.maker/logs/runtime/runtime.log` to confirm zero runtime errors and stable frame pacing.
+1. Run `scripts/test_ecs.lua` and `scripts/benchmark.lua` (in Lua 5.4 or inside UrhoX startup hook) to verify stale-ID safety, chained `flush()`, spatial-hash accuracy, spawn/death churn, and frame-time budgets (16.6 ms for 60 FPS).
+2. Check `grid:stats()` (`activeCells`, `cachedBuckets`, `maxBucketSize`) and adjust `cellSize` so average bucket occupancy stays small; call `grid:shrink()` between waves if entities travel across large open maps.
+3. Check Lua memory delta over 600 frames (`collectgarbage("count")`). Steady-state frame allocation in hot loops should remain near 0 KB/frame.
+4. In TapTap Maker, build and inspect `.maker/logs/runtime/runtime.log` to confirm zero runtime errors and stable frame pacing.
 
 ## Gotchas
 
 - **Mutating stores during iteration**: Calling `world:destroy(e)` or `world:removeComponent(e, name)` directly inside a `1..count` loop swaps the last element into the current slot and can skip an entity. Always call `world:destroyDeferred(e)` inside systems and let `world:flush()` run in the `cleanup` phase.
 - **UrhoX `REPLICATED` node default**: Calling `scene:CreateChild("Unit")` without specifying `LOCAL` creates replicated nodes and triggers unnecessary networking/scene overhead. Always pass `LOCAL` for visual pool nodes.
 - **Per-frame `Vector3` allocation**: Calling `node:SetPosition(Vector3(x, y, z))` inside a 1,000-entity loop creates 1,000 C++ userdata objects per frame and triggers GC stutters. Reuse a single module-level `local scratchVec3 = Vector3(0, 0, 0)` and mutate `scratchVec3.x`, `scratchVec3.y`, `scratchVec3.z`.
-- **String keys in Spatial Hash**: Never key spatial grid cells with `cx .. "," .. cy`. String interning in Lua 5.4 allocates memory and hashes strings every frame. Always pack `(cx + 32768) * 65536 + (cy + 32768)` into an integer key.
+- **Per-entity NanoVG draw calls & color allocation**: Calling `nvgBeginPath()` + `nvgFillColor(nvgRGBA(...))` + `nvgFill()` inside a 1,000-entity loop wastes 5x-15x draw overhead and allocates colors every frame. Cache `nvgRGBA` colors and batch same-color shapes into a single `nvgBeginPath()` / `nvgFill()` (or use `Bridge2D:drawNanoVGCircleBatch`).
+- **String keys in Spatial Hash**: Never key spatial grid cells with `cx .. "," .. cy`. String interning in Lua 5.4 allocates memory and hashes strings every frame. Always pack 64-bit integer keys `((cx & 0x7FFFFFFF) << 31) | (cy & 0x7FFFFFFF)`.
+- **Resetting `generations` on restart**: Never wipe generation counters inside `clearEntities()`; doing so lets pre-restart cached IDs falsely pass `isAlive()`. `World:clearEntities()` preserves and increments generations automatically.
+- **TapTap Maker cloud Skill upload constraints**: When uploading to TapTap Maker `文档 / Skill -> Skill`, omit shell scripts (`.sh`) and nested `.zip` archives; upload plain `.md`/`.lua` files directly (each file ≤ 500 KB).
 - **Over-engineering small games**: If a scene has fewer than 50 static objects (e.g. a card UI or narrative shop), plain decoupled tables are simpler. Use this ECS framework when entity counts, projectile density, or system combinations justify data-oriented storage.

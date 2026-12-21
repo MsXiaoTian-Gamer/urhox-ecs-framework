@@ -6,11 +6,12 @@ SpatialHash.__index = SpatialHash
 
 local math_floor = math.floor
 
-local CELL_OFFSET = 32768
-local CELL_STRIDE = 65536
+-- Pack signed 31-bit cell coordinates into a single Lua 5.4 64-bit integer.
+-- Safe range per axis: [-1,073,741,824 .. +1,073,741,823] cells with zero collision.
+local COORD_MASK = 0x7FFFFFFF
 
 local function cellKey(cx, cy)
-    return (cx + CELL_OFFSET) * CELL_STRIDE + (cy + CELL_OFFSET)
+    return ((cx & COORD_MASK) << 31) | (cy & COORD_MASK)
 end
 
 --- Create a new 2D SpatialHash.
@@ -61,6 +62,33 @@ function SpatialHash:insert(entityId, x, y)
     bucket[n] = entityId
 end
 
+--- Drop empty cached bucket tables to reclaim memory between waves/stages.
+function SpatialHash:shrink()
+    local buckets = self.buckets
+    local removed = 0
+    for key, bucket in pairs(buckets) do
+        if bucket.n == 0 then
+            buckets[key] = nil
+            removed = removed + 1
+        end
+    end
+    return removed
+end
+
+--- Return diagnostic stats for tuning cellSize: activeCells, cachedBuckets, maxBucketSize.
+function SpatialHash:stats()
+    local buckets = self.buckets
+    local cached = 0
+    local active = self.activeCount
+    local maxBucket = 0
+    for _, bucket in pairs(buckets) do
+        cached = cached + 1
+        if bucket.n > maxBucket then
+            maxBucket = bucket.n
+        end
+    end
+    return active, cached, maxBucket
+end
 --- Query all candidate entity IDs within the AABB covering (x, y, radius).
 --- Writes results into caller-provided `outIds` table starting at index 1 (zero GC).
 --- Returns the number of candidate entity IDs written.
@@ -75,9 +103,9 @@ function SpatialHash:queryRadius(x, y, radius, outIds)
     local outCount = 0
 
     for cx = minX, maxX do
-        local rowBase = (cx + CELL_OFFSET) * CELL_STRIDE
+        local rowBase = (cx & COORD_MASK) << 31
         for cy = minY, maxY do
-            local bucket = buckets[rowBase + (cy + CELL_OFFSET)]
+            local bucket = buckets[rowBase | (cy & COORD_MASK)]
             if bucket and bucket.n > 0 then
                 local bn = bucket.n
                 for i = 1, bn do
@@ -103,9 +131,9 @@ function SpatialHash:queryAABB(minWorldX, minWorldY, maxWorldX, maxWorldY, outId
     local outCount = 0
 
     for cx = minX, maxX do
-        local rowBase = (cx + CELL_OFFSET) * CELL_STRIDE
+        local rowBase = (cx & COORD_MASK) << 31
         for cy = minY, maxY do
-            local bucket = buckets[rowBase + (cy + CELL_OFFSET)]
+            local bucket = buckets[rowBase | (cy & COORD_MASK)]
             if bucket and bucket.n > 0 then
                 local bn = bucket.n
                 for i = 1, bn do

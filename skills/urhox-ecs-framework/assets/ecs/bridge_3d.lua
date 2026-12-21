@@ -24,10 +24,20 @@ function Bridge3D.new(opts)
         factories = opts.factories or {},
         pools = {},         -- prefabKey -> { n = count, [1..n] = node }
         boundNodes = {},    -- entityIndex -> node
+        boundIds = {},      -- entityIndex -> packed entityId (stale-reference guard)
         boundKeys = {},     -- entityIndex -> prefabKey
         scratchPos = scratchPos,
         scratchRot = scratchRot,
+        scratchScale = Vector3 and Vector3(1, 1, 1) or nil,
     }, Bridge3D)
+end
+
+--- Convenience helper: automatically release bound 3D nodes when entities are destroyed.
+function Bridge3D:bindWorld(world)
+    local bridge = self
+    world:onDestroy(function(entityId)
+        bridge:release(entityId)
+    end)
 end
 
 --- Register a 3D prefab factory.
@@ -92,19 +102,21 @@ function Bridge3D:acquireNode(entityId, prefabKey)
         node:SetEnabled(true)
     end
     self.boundNodes[idx] = node
+    self.boundIds[idx] = entityId
     self.boundKeys[idx] = prefabKey
     return node
 end
 
---- Return an entity's 3D node back to the pool (wire to world:onDestroy).
+--- Return an entity's 3D node back to the pool (generation-checked; wire via bindWorld/onDestroy).
 function Bridge3D:release(entityId)
     local idx = entityId & INDEX_MASK
     local node = self.boundNodes[idx]
-    if not node then
+    if not node or self.boundIds[idx] ~= entityId then
         return
     end
     local key = self.boundKeys[idx]
     self.boundNodes[idx] = nil
+    self.boundIds[idx] = nil
     self.boundKeys[idx] = nil
 
     if node.SetEnabled then
@@ -119,8 +131,35 @@ function Bridge3D:release(entityId)
     pool[pool.n] = node
 end
 
---- Batch-sync SoA 3D transforms (`x`, `y`, `z`, optional `yaw`) into UrhoX 3D Nodes.
---- Reuses module-level `scratchPos` / `scratchRot` to avoid C++ userdata allocation per entity.
+--- Return all currently bound 3D nodes back to their pools (useful on scene reset).
+function Bridge3D:releaseAll()
+    local boundNodes = self.boundNodes
+    local boundIds = self.boundIds
+    local boundKeys = self.boundKeys
+    local released = 0
+
+    for idx, node in pairs(boundNodes) do
+        local key = boundKeys[idx]
+        boundNodes[idx] = nil
+        boundIds[idx] = nil
+        boundKeys[idx] = nil
+        if node.SetEnabled then
+            node:SetEnabled(false)
+        end
+        local pool = self.pools[key]
+        if not pool then
+            pool = { n = 0 }
+            self.pools[key] = pool
+        end
+        pool.n = pool.n + 1
+        pool[pool.n] = node
+        released = released + 1
+    end
+    return released
+end
+
+--- Batch-sync SoA 3D transforms (`x`, `y`, `z`, optional `yaw`, optional `sx`/`sy`/`sz`) into UrhoX 3D Nodes.
+--- Reuses module-level `scratchPos` / `scratchRot` / `scratchScale` to avoid C++ userdata allocation per entity.
 function Bridge3D:syncTransforms(world, posStoreName)
     local pos = world:getSoA(posStoreName or "pos")
     if not pos then
@@ -129,13 +168,18 @@ function Bridge3D:syncTransforms(world, posStoreName)
     local ids = pos.dense
     local px, py, pz = pos.x, pos.y, pos.z
     local yaw = pos.yaw
+    local sx, sy, sz = pos.sx, pos.sy, pos.sz
     local boundNodes = self.boundNodes
+    local boundIds = self.boundIds
     local v = self.scratchPos
     local q = self.scratchRot
+    local s = self.scratchScale
 
     for i = 1, pos.count do
-        local node = boundNodes[ids[i] & INDEX_MASK]
-        if node then
+        local id = ids[i]
+        local slot = id & INDEX_MASK
+        local node = boundNodes[slot]
+        if node and boundIds[slot] == id then
             if v then
                 v.x = px[i]
                 v.y = py[i]
@@ -145,6 +189,13 @@ function Bridge3D:syncTransforms(world, posStoreName)
             if yaw and q and q.FromEulerAngles then
                 q:FromEulerAngles(0.0, yaw[i], 0.0)
                 node:SetRotation(q)
+            end
+            if sx and s and node.SetScale then
+                local vx = sx[i]
+                s.x = vx
+                s.y = sy and sy[i] or vx
+                s.z = sz and sz[i] or vx
+                node:SetScale(s)
             end
         end
     end

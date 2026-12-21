@@ -13,6 +13,7 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
     │   ├── world.lua
     │   ├── pool.lua
     │   ├── spatial_hash.lua
+    │   ├── events.lua
     │   ├── bridge_2d.lua
     │   └── bridge_3d.lua
     ├── config.lua            # 纯数值配置（敌人属性、波次、技能参数、池大小）
@@ -31,7 +32,7 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
    - 提供 `state.init()`、`state.spawnEnemy(...)`、`state.step(dt)`。
 3. **`renderer.lua`**：
    - 初始化 `Bridge2D`（NanoVG / Sprite2D）或 `Bridge3D`（`LOCAL` 节点池）。
-   - 注册 `world:onDestroy(function(e) bridge:release(e) end)`，确保实体销毁时自动归还视觉资源。
+   - 注册 `bridge:bindWorld(world)`，确保实体销毁时自动且分代安全地归还视觉资源（场景重置时调用 `bridge:releaseAll()`）。
    - 提供 `renderer.sync(world)` 与 `renderer.drawNanoVG(vg, world)`，严禁在渲染层修改游戏血量/状态。
 4. **`main.lua`**：
    - 在 `Start()` 中设置 `collectgarbage("generational", 20, 100)`，初始化 `state` 和 `renderer`。
@@ -46,3 +47,11 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
 2. 试玩后务必检查 `.maker/logs/runtime/runtime.log`：
    - 确认无 `nil value`、无组件越界、无 `CreateChild` 参数错误。
    - 确认同屏实体达到设计上限时无明显掉帧或 GC 卡顿。
+
+## 上传到 TapTap 制造 SkillHub 注意事项
+
+- SkillHub 发布页不直接导入 ZIP 或 GitHub 链接，而是读取云端工作区的 `/workspace/.agent/skills/<目录名>`。
+- 在项目的「文档 / Skill → Skill」面板上传文件时：
+  - 单个文件不超过 **500 KB**；
+  - 不上传 `.sh` 脚本或嵌套 `.zip`，直接上传 `.md` 与 `.lua` 源文件并拖入对应子目录；
+  - 发布前先点击「嗒啦啦帮填」验证云端目录确实包含 `SKILL.md` 与全部依赖文件。

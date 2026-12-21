@@ -22,9 +22,18 @@ function Bridge2D.new(opts)
         factories = opts.factories or {},
         pools = {},         -- prefabKey -> { n = count, [1..n] = node }
         boundNodes = {},    -- entityIndex -> node
+        boundIds = {},      -- entityIndex -> packed entityId (stale-reference guard)
         boundKeys = {},     -- entityIndex -> prefabKey
         scratchVec3 = scratchVec3,
     }, Bridge2D)
+end
+
+--- Convenience helper: automatically release bound nodes when entities are destroyed.
+function Bridge2D:bindWorld(world)
+    local bridge = self
+    world:onDestroy(function(entityId)
+        bridge:release(entityId)
+    end)
 end
 
 --- Register a UrhoX Sprite2D node factory for `sprite2d` mode.
@@ -83,19 +92,21 @@ function Bridge2D:acquireNode(entityId, prefabKey)
         node:SetEnabled(true)
     end
     self.boundNodes[idx] = node
+    self.boundIds[idx] = entityId
     self.boundKeys[idx] = prefabKey
     return node
 end
 
---- Release an entity's bound node back to its pool (wire to world:onDestroy).
+--- Release an entity's bound node back to its pool (generation-checked; wire via bindWorld/onDestroy).
 function Bridge2D:release(entityId)
     local idx = entityId & INDEX_MASK
     local node = self.boundNodes[idx]
-    if not node then
+    if not node or self.boundIds[idx] ~= entityId then
         return
     end
     local key = self.boundKeys[idx]
     self.boundNodes[idx] = nil
+    self.boundIds[idx] = nil
     self.boundKeys[idx] = nil
 
     if node.SetEnabled then
@@ -110,7 +121,34 @@ function Bridge2D:release(entityId)
     pool[pool.n] = node
 end
 
---- Sync SoA `pos` (`x`, `y`) into bound UrhoX 2D Nodes with zero per-frame Vector3 allocations.
+--- Return all currently bound nodes back to their pools (useful on scene reset).
+function Bridge2D:releaseAll()
+    local boundNodes = self.boundNodes
+    local boundIds = self.boundIds
+    local boundKeys = self.boundKeys
+    local released = 0
+
+    for idx, node in pairs(boundNodes) do
+        local key = boundKeys[idx]
+        boundNodes[idx] = nil
+        boundIds[idx] = nil
+        boundKeys[idx] = nil
+        if node.SetEnabled then
+            node:SetEnabled(false)
+        end
+        local pool = self.pools[key]
+        if not pool then
+            pool = { n = 0 }
+            self.pools[key] = pool
+        end
+        pool.n = pool.n + 1
+        pool[pool.n] = node
+        released = released + 1
+    end
+    return released
+end
+
+--- Sync SoA `pos` (`x`, `y`, optional `rot`) into bound UrhoX 2D Nodes with zero per-frame Vector3 allocations.
 function Bridge2D:syncSprites(world, posStoreName, zLayer)
     local pos = world:getSoA(posStoreName or "pos")
     if not pos then
@@ -118,13 +156,17 @@ function Bridge2D:syncSprites(world, posStoreName, zLayer)
     end
     local ids = pos.dense
     local px, py = pos.x, pos.y
+    local rot = pos.rot
     local boundNodes = self.boundNodes
+    local boundIds = self.boundIds
     local v = self.scratchVec3
     local z = zLayer or 0.0
 
     for i = 1, pos.count do
-        local node = boundNodes[ids[i] & INDEX_MASK]
-        if node then
+        local id = ids[i]
+        local slot = id & INDEX_MASK
+        local node = boundNodes[slot]
+        if node and boundIds[slot] == id then
             if v then
                 v.x = px[i]
                 v.y = py[i]
@@ -132,6 +174,9 @@ function Bridge2D:syncSprites(world, posStoreName, zLayer)
                 node:SetPosition(v)
             elseif node.SetPosition2D then
                 node:SetPosition2D(px[i], py[i])
+            end
+            if rot and node.SetRotation2D then
+                node:SetRotation2D(rot[i])
             end
         end
     end
@@ -149,6 +194,29 @@ function Bridge2D:drawNanoVGBatch(vg, world, posStoreName, drawItemFn)
     for i = 1, pos.count do
         drawItemFn(vg, ids[i], px[i], py[i], i)
     end
+end
+
+--- NanoVG single-path batch circle helper for high-density uniform entities (bullets, XP orbs, enemies).
+--- Issues ONE nvgBeginPath / nvgFill call for the entire tag store instead of N draw calls (5x-15x faster).
+function Bridge2D:drawNanoVGCircleBatch(vg, world, tagStoreName, posStoreName, radius, cachedColor)
+    local tags = world:getStore(tagStoreName)
+    local pos = world:getSoA(posStoreName or "pos")
+    if not tags or not pos or tags.count == 0 then
+        return
+    end
+    local ids = tags.dense
+    local pSparse = pos.sparse
+    local px, py = pos.x, pos.y
+
+    nvgBeginPath(vg)
+    for i = 1, tags.count do
+        local pi = pSparse[ids[i] & INDEX_MASK]
+        if pi then
+            nvgCircle(vg, px[pi], py[pi], radius)
+        end
+    end
+    nvgFillColor(vg, cachedColor)
+    nvgFill(vg)
 end
 
 return Bridge2D

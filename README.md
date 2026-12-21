@@ -13,12 +13,14 @@
   - 高频数值（`pos`、`vel`、`hp`、`col`）采用 **Structure-of-Arrays（SoA）** 紧凑数组，热循环无哈希查找。
   - 低频/复杂对象（AI 状态、标签、配置）采用 **SparseSet**，O(1) Swap-and-Pop 增删。
 - **零 GC 热点设计**：
-  - **SpatialHash 2D 空间哈希**：整数格键（零字符串拼接）+ 复用桶数组，帧内 `clear/insert/queryRadius` 接近 0 KB 内存分配。
+  - **SpatialHash 2D 空间哈希**：64-bit 位打包整数格键（±10 亿格零冲突、零字符串拼接）+ 复用桶数组 + `shrink()` / `stats()` 诊断回收。
   - **Object Pool**：支持 Table 与辅助对象复用。
-  - **延迟销毁队列（`destroyDeferred` + `flush`）**：杜绝遍历中途删除导致的漏帧与越界。
+  - **Events 零 GC 帧内事件缓冲**：SoA 布局并行数组（`push` / `clear` / `reset`），替代闭包广播。
+  - **双缓冲延迟销毁队列（Ping-Pong `destroyDeferred` + `flush`）**：杜绝遍历中途删除与 `onDestroy` 链式销毁丢帧/泄露。
+  - **防悬空引用强化**：`has()` / `getComponent()` / `getSoAIndex()` / `clearEntities()` / `Bridge:release()` 全链路分代校验。
 - **UrhoX 专属渲染桥接**：
-  - `Bridge2D`：支持 **NanoVG 批绘制模式**（500~5,000+ 弹幕/割草实体零 Node 创建）与 **Sprite2D `LOCAL` 节点池模式**。
-  - `Bridge3D`：支持 `LOCAL` 3D 节点池与模块级 `Vector3` / `Quaternion` 复用，消除 Lua/C++ 跨边界 GC。
+  - `Bridge2D`：支持 **NanoVG 单路径批绘制模式**（`drawNanoVGCircleBatch`，同色同类合并单次绘制，500~5,000+ 实体零 Node 创建）与 **Sprite2D `LOCAL` 节点池模式**（`bindWorld` / `releaseAll`）。
+  - `Bridge3D`：支持 `LOCAL` 3D 节点池与模块级 `Vector3` / `Quaternion` 复用（位置、yaw、可选 scale），消除 Lua/C++ 跨边界 GC。
 
 ## 目录结构
 
@@ -37,10 +39,12 @@
 │       │       ├── world.lua
 │       │       ├── pool.lua
 │       │       ├── spatial_hash.lua
+│       │       ├── events.lua
 │       │       ├── bridge_2d.lua
 │       │       └── bridge_3d.lua
 │       └── scripts/
-│           ├── benchmark.lua                    # 5,000 实体基准测试脚本
+│           ├── test_ecs.lua                     # 自动化核心逻辑自检脚本
+│           ├── benchmark.lua                    # 5,000 实体 + 增删换手基准测试脚本
 │           └── package_skill.sh                 # 一键打包 TapTap / Skill 上传用 ZIP
 ├── examples/
 │   └── survivors_2d_demo.lua                    # 2D 割草/弹幕 ECS 完整示例
@@ -119,9 +123,10 @@ end, 10)
 
 完整 2D 割草/弹幕示例见 [`examples/survivors_2d_demo.lua`](examples/survivors_2d_demo.lua)。
 
-## 运行性能基准测试
+## 运行自检与性能基准测试
 
 ```bash
+lua5.4 skills/urhox-ecs-framework/scripts/test_ecs.lua
 lua5.4 skills/urhox-ecs-framework/scripts/benchmark.lua
 ```
 

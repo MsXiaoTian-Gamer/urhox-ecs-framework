@@ -3,10 +3,11 @@
 
 local M = {}
 
-M.VERSION = "1.0.0"
+M.VERSION = "1.1.0"
 M.World = require("ecs.world")
 M.Pool = require("ecs.pool")
 M.SpatialHash = require("ecs.spatial_hash")
+M.Events = require("ecs.events")
 M.Bridge2D = require("ecs.bridge_2d")
 M.Bridge3D = require("ecs.bridge_3d")
 

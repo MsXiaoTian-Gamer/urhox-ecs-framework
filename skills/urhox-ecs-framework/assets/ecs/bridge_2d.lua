@@ -47,6 +47,7 @@ function Bridge2D:_init(opts)
     opts = opts or {}
     self.mode = opts.mode or "nanovg"
     self.scene = opts.scene
+    self.world = opts.world or nil
     self.factories = opts.factories or {}
     self.pools = {}         -- prefabKey -> { n = count, [1..n] = node }
     self.boundNodes = {}    -- entityIndex -> node
@@ -56,8 +57,10 @@ function Bridge2D:_init(opts)
     self.scratchVec3 = Vector3 and Vector3(0, 0, 0) or nil
 end
 
---- Convenience helper: automatically release bound nodes when entities are destroyed.
+--- Convenience helper: bind a World so acquireNode() verifies entity liveness and
+--- destroyed entities automatically release their bound nodes back to the pool.
 function Bridge2D:bindWorld(world)
+    self.world = world
     local bridge = self
     world:onDestroy(function(entityId)
         bridge:release(entityId)
@@ -100,12 +103,31 @@ function Bridge2D:prewarm(prefabKey, count)
     end
 end
 
---- Bind a pooled `StaticSprite2D` UrhoX node to an entity.
-function Bridge2D:acquireNode(entityId, prefabKey)
+--- Bind a pooled `StaticSprite2D` UrhoX node to a live entity (generation-checked).
+--- Pass `world` optionally (or call `bindWorld(world)` once) so dead/stale entity IDs return nil.
+function Bridge2D:acquireNode(entityId, prefabKey, world)
+    if not entityId then
+        return nil
+    end
+    local w = world or self.world
+    if w and not w:isAlive(entityId) then
+        return nil
+    end
+
     local idx = entityId & INDEX_MASK
     local existing = self.boundNodes[idx]
     if existing then
-        return existing
+        if self.boundIds[idx] == entityId then
+            return existing
+        end
+        -- Slot is occupied by a different generation:
+        -- if `w` confirmed `entityId` is alive, the previous holder is stale and can be recycled;
+        -- otherwise reject to prevent stale-ID hijacking of an active entity's node.
+        if w then
+            self:release(self.boundIds[idx])
+        else
+            return nil
+        end
     end
 
     local pool = self.pools[prefabKey]
@@ -131,6 +153,9 @@ end
 
 --- Release an entity's bound node back to its pool (generation-checked; wire via bindWorld/onDestroy).
 function Bridge2D:release(entityId)
+    if not entityId then
+        return
+    end
     local idx = entityId & INDEX_MASK
     local node = self.boundNodes[idx]
     if not node or self.boundIds[idx] ~= entityId then

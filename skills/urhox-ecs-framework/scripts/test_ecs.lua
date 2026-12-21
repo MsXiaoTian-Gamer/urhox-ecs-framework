@@ -173,9 +173,11 @@ do
     check(nodeA.setEnabledCalls == 0, "must prefer SetDeepEnabled/ResetDeepEnabled over SetEnabled")
     w:destroy(a)
     check(nodeA.deepEnabled == false, "bindWorld must auto-release with SetDeepEnabled(false)")
+    check(b2:acquireNode(a, "unit") == nil, "dead entity acquireNode must return nil")
 
     local b = w:spawn()
     local nodeB = b2:acquireNode(b, "unit")
+    check(b2:acquireNode(a, "unit") == nil, "stale ID acquireNode must NOT return new entity's node")
     b2:release(a) -- stale ID!
     check(nodeB.deepEnabled == true, "stale release must NOT disable new entity's node")
     local released = b2:releaseAll()
@@ -184,11 +186,19 @@ do
     local b3 = ECS.Bridge3D.new({})
     b3:registerPrefab("prop", makeMockNode)
     b3:prewarm("prop", 1)
+    b3:bindWorld(w)
     local p = w:spawn()
     local nodeP = b3:acquireNode(p, "prop")
     check(nodeP.deepEnabled == true and nodeP.resetCalls == 1 and nodeP.setEnabledCalls == 0, "Bridge3D must use deep enable APIs")
-    b3:release(p)
-    check(nodeP.deepEnabled == false and nodeP.setEnabledCalls == 0, "Bridge3D release must call SetDeepEnabled(false)")
+    w:destroy(p)
+    check(nodeP.deepEnabled == false and nodeP.setEnabledCalls == 0, "Bridge3D destroy must call SetDeepEnabled(false)")
+    check(b3:acquireNode(p, "prop") == nil, "Bridge3D dead entity acquireNode must return nil")
+    local p2 = w:spawn()
+    local nodeP2 = b3:acquireNode(p2, "prop")
+    check(b3:acquireNode(p, "prop") == nil, "Bridge3D stale ID acquireNode must NOT return new entity's node")
+    check(nodeP2 ~= nil and nodeP2.deepEnabled == true, "Bridge3D live entity acquireNode succeeds")
+    b3:release(p2)
+    check(nodeP2.deepEnabled == false and nodeP2.setEnabledCalls == 0, "Bridge3D release must call SetDeepEnabled(false)")
 end
 
 print(string.format("All %d ECS checks passed!", passed))

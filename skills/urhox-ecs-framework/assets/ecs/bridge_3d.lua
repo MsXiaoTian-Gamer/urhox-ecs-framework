@@ -42,6 +42,7 @@ end
 function Bridge3D:_init(opts)
     opts = opts or {}
     self.scene = opts.scene
+    self.world = opts.world or nil
     self.factories = opts.factories or {}
     self.pools = {}         -- prefabKey -> { n = count, [1..n] = node }
     self.boundNodes = {}    -- entityIndex -> node
@@ -53,8 +54,10 @@ function Bridge3D:_init(opts)
     self.scratchScale = Vector3 and Vector3(1, 1, 1) or nil
 end
 
---- Convenience helper: automatically release bound 3D nodes when entities are destroyed.
+--- Convenience helper: bind a World so acquireNode() verifies entity liveness and
+--- destroyed entities automatically release their bound 3D nodes back to the pool.
 function Bridge3D:bindWorld(world)
+    self.world = world
     local bridge = self
     world:onDestroy(function(entityId)
         bridge:release(entityId)
@@ -95,12 +98,28 @@ function Bridge3D:prewarm(prefabKey, count)
     end
 end
 
---- Bind a pooled 3D node to an ECS entity.
-function Bridge3D:acquireNode(entityId, prefabKey)
+--- Bind a pooled 3D node to a live ECS entity (generation-checked).
+--- Pass `world` optionally (or call `bindWorld(world)` once) so dead/stale entity IDs return nil.
+function Bridge3D:acquireNode(entityId, prefabKey, world)
+    if not entityId then
+        return nil
+    end
+    local w = world or self.world
+    if w and not w:isAlive(entityId) then
+        return nil
+    end
+
     local idx = entityId & INDEX_MASK
     local existing = self.boundNodes[idx]
     if existing then
-        return existing
+        if self.boundIds[idx] == entityId then
+            return existing
+        end
+        if w then
+            self:release(self.boundIds[idx])
+        else
+            return nil
+        end
     end
 
     local pool = self.pools[prefabKey]
@@ -126,6 +145,9 @@ end
 
 --- Return an entity's 3D node back to the pool (generation-checked; wire via bindWorld/onDestroy).
 function Bridge3D:release(entityId)
+    if not entityId then
+        return
+    end
     local idx = entityId & INDEX_MASK
     local node = self.boundNodes[idx]
     if not node or self.boundIds[idx] ~= entityId then

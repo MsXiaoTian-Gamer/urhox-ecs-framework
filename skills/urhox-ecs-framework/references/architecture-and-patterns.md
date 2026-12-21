@@ -1,0 +1,75 @@
+# ECS 架构设计与核心模式
+
+## 1. Entity ID 编码方案（Lua 5.4 64-bit Integer）
+
+每个 Entity 只是一个普通整数，不占用任何 Table 内存：
+
+- **低 24 位（`0xFFFFFF`）**：`index`（槽位索引，范围 `1 .. 16,777,215`）。
+- **中间 24 位（`>> 24`）**：`generation`（版本号，每次槽位回收自增 1）。
+
+```lua
+local INDEX_MASK = 0xFFFFFF
+local function packId(index, gen)
+    return (gen << 24) | index
+end
+local function unpackIndex(id)
+    return id & INDEX_MASK
+end
+local function unpackGen(id)
+    return (id >> 24) & INDEX_MASK
+end
+```
+
+**优势**：
+- 防止「悬空引用（Stale Reference）」：子弹记录了目标敌人 `targetId`，如果该敌人死亡并被新敌人复用了同一个 `index`，由于 `generation` 不同，`world:isAlive(targetId)` 会立刻返回 `false`。
+- 可直接作为数组/哈希表键使用，无对象创建成本。
+
+## 2. SoA vs SparseSet 选型策略
+
+| 维度 | SoA Store (`registerSoA`) | SparseSet Store (`registerStore`) |
+| :--- | :--- | :--- |
+| 适用数据 | 位置、速度、血量、半径、倒计时等高频数值 | AI 状态机、装备配置、渲染句柄、标签等低频/复杂对象 |
+| 内存布局 | 每个字段独立一条紧凑数组（`x[]`, `y[]`） | `denseEntities[]` + `denseData[]`（存表或布尔值） |
+| 遍历速度 | 极快（顺序访问纯数值数组） | 快（紧凑遍历，无空洞） |
+| 增删复杂度 | O(1) Swap-and-Pop | O(1) Swap-and-Pop |
+| 典型用法 | 移动、积分、边界裁剪、空间哈希写入 | 状态切换、掉落配置、Boss 阶段逻辑 |
+
+## 3. 确定性系统阶段（System Phases）
+
+为避免系统间相互踩踏数据或遍历中途修改数组，推荐严格按 5 个阶段注册系统：
+
+1. **`input`**：读取摇杆、键盘或触控输入，写入玩家实体组件。
+2. **`fixed_update`**：以固定步长（`1/60s`）运行移动、AI、技能冷却、弹道更新。
+3. **`collision`**：清空并重建 `SpatialHash`，执行宽相/窄相检测；命中后只修改数值或调用 `world:destroyDeferred(e)`，不立即删除。
+4. **`cleanup`**：统一执行 `world:flush()`，完成延迟销毁、组件 Swap-and-Pop 压缩与 ID 回收，并触发 `onDestroy` 钩子回收渲染节点。
+5. **`render_sync`**：以显示帧率将最终状态同步给 UrhoX NanoVG / Sprite2D / 3D Node。
+
+## 4. 延迟销毁与事件队列
+
+### 为什么必须延迟销毁？
+SparseSet 删除第 `i` 个元素时，会把末尾第 `count` 个元素搬到第 `i` 位。如果在 `for i = 1, store.count do` 中直接删除，搬过来的末尾元素会在本帧被跳过，甚至导致数组越界。
+
+正确做法：
+- 在 `fixed_update` / `collision` 中调用 `world:destroyDeferred(e)`。
+- 在 `cleanup` 阶段统一 `world:flush()`。
+
+### 零 GC 帧内事件缓冲
+伤害数字、音效触发、爆炸粒子等瞬时事件，不要用发布-订阅闭包广播，改用轻量数组队列：
+
+```lua
+-- 写入事件（复用预分配表或并行数组）
+events.count = events.count + 1
+local k = events.count
+events.type[k] = EVENT_HIT
+events.x[k] = hitX
+events.y[k] = hitY
+events.value[k] = dmg
+
+-- 消费完毕后仅重置计数，零 GC
+events.count = 0
+```
+
+## 5. 2D 与 3D 桥接策略
+
+- **2D 高密度（割草 / 弹幕 / 肉鸽）**：`Bridge2D` 采用 NanoVG 模式，ECS 直接驱动绘制，无需 UrhoX Node 池；仅对少量复杂骨骼动画角色（如主角、Boss）绑定独立 Node。
+- **3D 动作 / 塔防 / 群集**：`Bridge3D` 维护 `prefabKey -> freeNodes[]` 对象池，绑定 `world:onDestroy` 自动归还节点到池中，并在 `render_sync` 中批量更新位置与朝向。

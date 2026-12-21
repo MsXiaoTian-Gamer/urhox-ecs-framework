@@ -1,0 +1,122 @@
+--- Zero-GC 2D Uniform Grid Spatial Hash (Lua 5.4)
+--- Uses integer cell keys (zero string concatenation) and reusable bucket arrays.
+
+local SpatialHash = {}
+SpatialHash.__index = SpatialHash
+
+local math_floor = math.floor
+
+local CELL_OFFSET = 32768
+local CELL_STRIDE = 65536
+
+local function cellKey(cx, cy)
+    return (cx + CELL_OFFSET) * CELL_STRIDE + (cy + CELL_OFFSET)
+end
+
+--- Create a new 2D SpatialHash.
+--- @param cellSize number Recommended: 2x to 4x average entity diameter.
+function SpatialHash.new(cellSize)
+    local size = cellSize or 64.0
+    return setmetatable({
+        cellSize = size,
+        invCellSize = 1.0 / size,
+        buckets = {},       -- cellKey -> { n = count, [1..n] = entityId }
+        activeKeys = {},    -- flat list of cellKeys touched this frame
+        activeCount = 0,
+    }, SpatialHash)
+end
+
+--- Clear all buckets in O(activeCells) with zero table allocations.
+function SpatialHash:clear()
+    local buckets = self.buckets
+    local activeKeys = self.activeKeys
+    for i = 1, self.activeCount do
+        local key = activeKeys[i]
+        buckets[key].n = 0
+        activeKeys[i] = nil
+    end
+    self.activeCount = 0
+end
+
+--- Insert a point entity into its grid cell.
+function SpatialHash:insert(entityId, x, y)
+    local inv = self.invCellSize
+    local cx = math_floor(x * inv)
+    local cy = math_floor(y * inv)
+    local key = cellKey(cx, cy)
+
+    local bucket = self.buckets[key]
+    if not bucket then
+        bucket = { n = 0 }
+        self.buckets[key] = bucket
+    end
+
+    if bucket.n == 0 then
+        self.activeCount = self.activeCount + 1
+        self.activeKeys[self.activeCount] = key
+    end
+
+    local n = bucket.n + 1
+    bucket.n = n
+    bucket[n] = entityId
+end
+
+--- Query all candidate entity IDs within the AABB covering (x, y, radius).
+--- Writes results into caller-provided `outIds` table starting at index 1 (zero GC).
+--- Returns the number of candidate entity IDs written.
+function SpatialHash:queryRadius(x, y, radius, outIds)
+    local inv = self.invCellSize
+    local minX = math_floor((x - radius) * inv)
+    local maxX = math_floor((x + radius) * inv)
+    local minY = math_floor((y - radius) * inv)
+    local maxY = math_floor((y + radius) * inv)
+
+    local buckets = self.buckets
+    local outCount = 0
+
+    for cx = minX, maxX do
+        local rowBase = (cx + CELL_OFFSET) * CELL_STRIDE
+        for cy = minY, maxY do
+            local bucket = buckets[rowBase + (cy + CELL_OFFSET)]
+            if bucket and bucket.n > 0 then
+                local bn = bucket.n
+                for i = 1, bn do
+                    outCount = outCount + 1
+                    outIds[outCount] = bucket[i]
+                end
+            end
+        end
+    end
+
+    return outCount
+end
+
+--- Query all candidate entity IDs inside an explicit AABB.
+function SpatialHash:queryAABB(minWorldX, minWorldY, maxWorldX, maxWorldY, outIds)
+    local inv = self.invCellSize
+    local minX = math_floor(minWorldX * inv)
+    local maxX = math_floor(maxWorldX * inv)
+    local minY = math_floor(minWorldY * inv)
+    local maxY = math_floor(maxWorldY * inv)
+
+    local buckets = self.buckets
+    local outCount = 0
+
+    for cx = minX, maxX do
+        local rowBase = (cx + CELL_OFFSET) * CELL_STRIDE
+        for cy = minY, maxY do
+            local bucket = buckets[rowBase + (cy + CELL_OFFSET)]
+            if bucket and bucket.n > 0 then
+                local bn = bucket.n
+                for i = 1, bn do
+                    outCount = outCount + 1
+                    outIds[outCount] = bucket[i]
+                end
+            end
+        end
+    end
+
+    return outCount
+end
+
+return SpatialHash

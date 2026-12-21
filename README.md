@@ -1,0 +1,114 @@
+# UrhoX High-Performance ECS Framework Skill
+
+专为 **UrhoX 引擎（Lua 5.4）** 与 **TapTap 制造（TapTap Maker）** 打造的高性能 **ECS（Entity Component System）框架与 AI Agent Skill**。
+
+它同时包含：
+1. **标准 Agent Skill**（`skills/urhox-ecs-framework/SKILL.md` + 深度性能与架构参考文档）：让 AI 编程助手（Gemini / Codex / Claude Code / Antigravity / TapTap 制造 AI）稳定生成零 GC 卡顿、高帧率的 UrhoX Lua 5.4 游戏代码。
+2. **零依赖 Lua 5.4 高性能 ECS 核心库**（`skills/urhox-ecs-framework/assets/ecs/`）：可直接复制到 UrhoX 项目中 `require` 使用，内置 64 位分代 Entity ID、SoA/SparseSet 双模式存储、零 GC 空间哈希碰撞与 2D/3D 渲染桥接。
+
+## 核心特性
+
+- **64-bit 打包分代 Entity ID**：利用 Lua 5.4 原生位运算 `(gen << 24) | idx`，零 Table 分配，天然防止悬空引用（Stale Reference）。
+- **SoA + SparseSet 双存储模式**：
+  - 高频数值（`pos`、`vel`、`hp`、`col`）采用 **Structure-of-Arrays（SoA）** 紧凑数组，热循环无哈希查找。
+  - 低频/复杂对象（AI 状态、标签、配置）采用 **SparseSet**，O(1) Swap-and-Pop 增删。
+- **零 GC 热点设计**：
+  - **SpatialHash 2D 空间哈希**：整数格键（零字符串拼接）+ 复用桶数组，帧内 `clear/insert/queryRadius` 接近 0 KB 内存分配。
+  - **Object Pool**：支持 Table 与辅助对象复用。
+  - **延迟销毁队列（`destroyDeferred` + `flush`）**：杜绝遍历中途删除导致的漏帧与越界。
+- **UrhoX 专属渲染桥接**：
+  - `Bridge2D`：支持 **NanoVG 批绘制模式**（500~5,000+ 弹幕/割草实体零 Node 创建）与 **Sprite2D `LOCAL` 节点池模式**。
+  - `Bridge3D`：支持 `LOCAL` 3D 节点池与模块级 `Vector3` / `Quaternion` 复用，消除 Lua/C++ 跨边界 GC。
+
+## 目录结构
+
+```text
+.
+├── skills/
+│   └── urhox-ecs-framework/
+│       ├── SKILL.md                             # Agent Skill 核心指令
+│       ├── references/
+│       │   ├── urhox-lua54-perf-guide.md        # Lua 5.4 GC 与 UrhoX 性能调优手册
+│       │   ├── architecture-and-patterns.md     # SoA / SparseSet / 阶段调度 / 事件缓冲模式
+│       │   └── taptap-maker-integration.md      # TapTap 制造 4 层架构集成与验收指南
+│       ├── assets/
+│       │   └── ecs/                             # 零依赖 Lua 5.4 ECS 运行时库
+│       │       ├── init.lua
+│       │       ├── world.lua
+│       │       ├── pool.lua
+│       │       ├── spatial_hash.lua
+│       │       ├── bridge_2d.lua
+│       │       └── bridge_3d.lua
+│       └── scripts/
+│           ├── benchmark.lua                    # 5,000 实体基准测试脚本
+│           └── package_skill.sh                 # 一键打包 TapTap / Skill 上传用 ZIP
+├── examples/
+│   └── survivors_2d_demo.lua                    # 2D 割草/弹幕 ECS 完整示例
+├── docs/
+│   └── TAPTAP_POST.md                           # TapTap 制造社区发布贴模板
+├── LICENSE
+└── README.md
+```
+
+## 安装与使用
+
+### 1. 通过 GitHub 安装为 Agent Skill（Codex / Claude / Antigravity / 通用 Agent）
+
+```bash
+npx skills add <your-github-username>/urhox-ecs-framework
+```
+
+### 2. 导入到 TapTap 制造 / Skill 管理面板
+
+执行打包脚本生成标准 Skill ZIP 包：
+
+```bash
+bash skills/urhox-ecs-framework/scripts/package_skill.sh
+```
+
+生成的 `dist/urhox-ecs-framework.zip` 可直接上传至 Skill 面板或分享到 TapTap 制造社区。
+
+### 3. 直接在 UrhoX 项目中引入 ECS 库
+
+将 `skills/urhox-ecs-framework/assets/ecs/` 复制到你的 UrhoX 项目 `scripts/ecs/` 目录：
+
+```lua
+local ECS = require("ecs.init")
+
+local world = ECS.World.new({ maxEntities = 4096, fixedDt = 1 / 60 })
+world:registerSoA("pos", { "x", "y" })
+world:registerSoA("vel", { "vx", "vy" })
+
+local e = world:spawn()
+world:setSoA("pos", e, 360, 640)
+world:setSoA("vel", e, 120, 0)
+
+world:addSystem("fixed_update", function(w, dt)
+    local pos = w:getSoA("pos")
+    local vel = w:getSoA("vel")
+    local ids = vel.dense
+    local px, py = pos.x, pos.y
+    local vx, vy = vel.vx, vel.vy
+    local pSparse = pos.sparse
+
+    for i = 1, vel.count do
+        local pi = pSparse[ids[i] & 0xFFFFFF]
+        if pi then
+            px[pi] = px[pi] + vx[i] * dt
+            py[pi] = py[pi] + vy[i] * dt
+        end
+    end
+end, 10)
+```
+
+完整 2D 割草/弹幕示例见 [`examples/survivors_2d_demo.lua`](examples/survivors_2d_demo.lua)。
+
+## 运行性能基准测试
+
+```bash
+lua5.4 skills/urhox-ecs-framework/scripts/benchmark.lua
+```
+
+## License
+
+MIT License

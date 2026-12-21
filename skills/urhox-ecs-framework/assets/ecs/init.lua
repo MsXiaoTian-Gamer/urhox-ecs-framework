@@ -1,0 +1,13 @@
+--- UrhoX High-Performance ECS Framework (Lua 5.4)
+--- Unified entry module.
+
+local M = {}
+
+M.VERSION = "1.0.0"
+M.World = require("ecs.world")
+M.Pool = require("ecs.pool")
+M.SpatialHash = require("ecs.spatial_hash")
+M.Bridge2D = require("ecs.bridge_2d")
+M.Bridge3D = require("ecs.bridge_3d")
+
+return M

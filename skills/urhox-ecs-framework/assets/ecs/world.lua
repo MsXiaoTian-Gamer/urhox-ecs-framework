@@ -1,0 +1,499 @@
+--- UrhoX High-Performance ECS Core World (Lua 5.4)
+--- Features:
+---   * 64-bit packed generational Entity IDs (24-bit index + 24-bit generation)
+---   * Structure-of-Arrays (SoA) component stores for zero-hash-lookup numeric hot loops
+---   * SparseSet component stores with O(1) add/remove/get/has
+---   * Deferred destruction queue + flush() to prevent mid-iteration corruption
+---   * Deterministic phased system scheduler + fixed timestep accumulator
+
+local World = {}
+World.__index = World
+
+local INDEX_MASK = 0xFFFFFF
+local GEN_MASK = 0xFFFFFF
+
+local table_sort = table.sort
+
+local DEFAULT_PHASES = {
+    "input",
+    "fixed_update",
+    "collision",
+    "cleanup",
+    "render_sync",
+}
+
+local function packId(index, gen)
+    return (gen << 24) | index
+end
+
+local function unpackIndex(id)
+    return id & INDEX_MASK
+end
+
+local function unpackGen(id)
+    return (id >> 24) & GEN_MASK
+end
+
+--- Create a new ECS World.
+--- @param opts table|nil { maxEntities?: number, fixedDt?: number, maxSubSteps?: number }
+function World.new(opts)
+    opts = opts or {}
+    local self = setmetatable({
+        maxEntities = opts.maxEntities or 16384,
+        fixedDt = opts.fixedDt or (1.0 / 60.0),
+        maxSubSteps = opts.maxSubSteps or 4,
+        accumulator = 0.0,
+
+        nextIndex = 0,
+        aliveCount = 0,
+        generations = {},   -- index -> current generation (integer >= 1)
+        aliveFlags = {},    -- index -> boolean
+        freeList = {},      -- stack of recycled indices
+        freeCount = 0,
+
+        soaStores = {},     -- name -> SoA store
+        soaList = {},       -- flat array of all SoA stores for fast entity teardown
+        soaCount = 0,
+
+        stores = {},        -- name -> SparseSet store
+        storeList = {},     -- flat array of all SparseSet stores
+        storeCount = 0,
+
+        pendingDestroy = {},
+        pendingDestroySet = {},
+        pendingDestroyCount = 0,
+
+        destroyHooks = {},
+        destroyHookCount = 0,
+
+        phases = {},        -- phaseName -> { { fn = fn, order = n }, ... }
+    }, World)
+
+    for i = 1, #DEFAULT_PHASES do
+        self.phases[DEFAULT_PHASES[i]] = {}
+    end
+
+    return self
+end
+
+--- Expose ID helpers for advanced callers.
+World.unpackIndex = unpackIndex
+World.unpackGen = unpackGen
+
+--- Spawn a new entity and return its packed integer ID.
+function World:spawn()
+    local idx
+    if self.freeCount > 0 then
+        idx = self.freeList[self.freeCount]
+        self.freeList[self.freeCount] = nil
+        self.freeCount = self.freeCount - 1
+    else
+        idx = self.nextIndex + 1
+        if idx > self.maxEntities then
+            error("ECS World: maxEntities limit reached (" .. tostring(self.maxEntities) .. ")")
+        end
+        self.nextIndex = idx
+        self.generations[idx] = 1
+    end
+
+    self.aliveFlags[idx] = true
+    self.aliveCount = self.aliveCount + 1
+    return packId(idx, self.generations[idx])
+end
+
+--- Check if a packed entity ID is currently alive and not stale.
+function World:isAlive(entityId)
+    if not entityId then
+        return false
+    end
+    local idx = entityId & INDEX_MASK
+    if not self.aliveFlags[idx] then
+        return false
+    end
+    return ((entityId >> 24) & GEN_MASK) == self.generations[idx]
+end
+
+--- Return current live entity count.
+function World:getAliveCount()
+    return self.aliveCount
+end
+
+--- Register a callback invoked right before an entity's components are removed.
+--- Useful for returning UrhoX Node handles to Bridge2D/Bridge3D pools.
+function World:onDestroy(fn)
+    self.destroyHookCount = self.destroyHookCount + 1
+    self.destroyHooks[self.destroyHookCount] = fn
+end
+
+--- Queue an entity for destruction at the next flush() (safe inside iteration loops).
+function World:destroyDeferred(entityId)
+    if not self:isAlive(entityId) then
+        return
+    end
+    if self.pendingDestroySet[entityId] then
+        return
+    end
+    self.pendingDestroySet[entityId] = true
+    self.pendingDestroyCount = self.pendingDestroyCount + 1
+    self.pendingDestroy[self.pendingDestroyCount] = entityId
+end
+
+--- Immediately destroy an entity and compact all stores containing it.
+--- Avoid calling directly inside a store iteration loop; prefer destroyDeferred().
+function World:destroy(entityId)
+    if not self:isAlive(entityId) then
+        return false
+    end
+
+    local hooks = self.destroyHooks
+    for i = 1, self.destroyHookCount do
+        hooks[i](entityId, self)
+    end
+
+    local idx = entityId & INDEX_MASK
+
+    local soaList = self.soaList
+    for i = 1, self.soaCount do
+        local store = soaList[i]
+        local pos = store.sparse[idx]
+        if pos then
+            self:_removeSoAAt(store, idx, pos)
+        end
+    end
+
+    local storeList = self.storeList
+    for i = 1, self.storeCount do
+        local store = storeList[i]
+        local pos = store.sparse[idx]
+        if pos then
+            self:_removeStoreAt(store, idx, pos)
+        end
+    end
+
+    self.aliveFlags[idx] = false
+    self.aliveCount = self.aliveCount - 1
+    local nextGen = self.generations[idx] + 1
+    if nextGen > GEN_MASK then
+        nextGen = 1
+    end
+    self.generations[idx] = nextGen
+
+    self.freeCount = self.freeCount + 1
+    self.freeList[self.freeCount] = idx
+    return true
+end
+
+--- Execute all queued deferred destructions.
+function World:flush()
+    local count = self.pendingDestroyCount
+    if count == 0 then
+        return 0
+    end
+
+    local queue = self.pendingDestroy
+    local set = self.pendingDestroySet
+    local destroyed = 0
+
+    for i = 1, count do
+        local id = queue[i]
+        queue[i] = nil
+        set[id] = nil
+        if self:destroy(id) then
+            destroyed = destroyed + 1
+        end
+    end
+
+    self.pendingDestroyCount = 0
+    return destroyed
+end
+
+-- ============================================================================
+-- Structure-of-Arrays (SoA) Component Stores (Hot Numeric Data)
+-- ============================================================================
+
+--- Register a Structure-of-Arrays store with named numeric fields.
+--- Example: world:registerSoA("pos", { "x", "y" })
+function World:registerSoA(name, fields)
+    if self.soaStores[name] then
+        return self.soaStores[name]
+    end
+    local fieldCount = #fields
+    local fieldCopy = {}
+    local store = {
+        name = name,
+        fields = fieldCopy,
+        fieldCount = fieldCount,
+        dense = {},     -- denseIdx -> packed entityId
+        sparse = {},    -- entityIndex -> denseIdx
+        count = 0,
+    }
+    for i = 1, fieldCount do
+        local f = fields[i]
+        fieldCopy[i] = f
+        store[f] = {}
+    end
+
+    self.soaStores[name] = store
+    self.soaCount = self.soaCount + 1
+    self.soaList[self.soaCount] = store
+    return store
+end
+
+--- Retrieve a registered SoA store for direct tight-loop access.
+function World:getSoA(name)
+    return self.soaStores[name]
+end
+
+--- Add or overwrite an entity's SoA component values by positional args matching fields.
+--- Returns the dense index inside the SoA store.
+function World:setSoA(name, entityId, v1, v2, v3, v4, v5, v6)
+    local store = self.soaStores[name]
+    local idx = entityId & INDEX_MASK
+    local pos = store.sparse[idx]
+    if not pos then
+        pos = store.count + 1
+        store.count = pos
+        store.dense[pos] = entityId
+        store.sparse[idx] = pos
+    end
+
+    local fields = store.fields
+    local fc = store.fieldCount
+    if fc >= 1 then store[fields[1]][pos] = v1 end
+    if fc >= 2 then store[fields[2]][pos] = v2 end
+    if fc >= 3 then store[fields[3]][pos] = v3 end
+    if fc >= 4 then store[fields[4]][pos] = v4 end
+    if fc >= 5 then store[fields[5]][pos] = v5 end
+    if fc >= 6 then store[fields[6]][pos] = v6 end
+    return pos
+end
+
+--- Remove an entity from a SoA store using O(1) swap-and-pop.
+function World:removeSoA(name, entityId)
+    local store = self.soaStores[name]
+    local idx = entityId & INDEX_MASK
+    local pos = store.sparse[idx]
+    if not pos then
+        return false
+    end
+    self:_removeSoAAt(store, idx, pos)
+    return true
+end
+
+function World:_removeSoAAt(store, idx, pos)
+    local last = store.count
+    local fields = store.fields
+    local fc = store.fieldCount
+
+    if pos ~= last then
+        local lastId = store.dense[last]
+        store.dense[pos] = lastId
+        store.sparse[lastId & INDEX_MASK] = pos
+        for i = 1, fc do
+            local arr = store[fields[i]]
+            arr[pos] = arr[last]
+            arr[last] = nil
+        end
+    else
+        for i = 1, fc do
+            store[fields[i]][last] = nil
+        end
+    end
+
+    store.dense[last] = nil
+    store.sparse[idx] = nil
+    store.count = last - 1
+end
+
+-- ============================================================================
+-- General SparseSet Component Stores (Tables / Tags / Cold Data)
+-- ============================================================================
+
+--- Register a general SparseSet component store.
+function World:registerStore(name)
+    if self.stores[name] then
+        return self.stores[name]
+    end
+    local store = {
+        name = name,
+        dense = {},     -- denseIdx -> packed entityId
+        data = {},      -- denseIdx -> component value (table, number, boolean)
+        sparse = {},    -- entityIndex -> denseIdx
+        count = 0,
+    }
+    self.stores[name] = store
+    self.storeCount = self.storeCount + 1
+    self.storeList[self.storeCount] = store
+    return store
+end
+
+--- Retrieve a registered SparseSet store.
+function World:getStore(name)
+    return self.stores[name]
+end
+
+--- Attach or overwrite a component in a SparseSet store.
+--- For tag components, pass `true` (or omit value, defaults to `true`).
+function World:setComponent(name, entityId, value)
+    if value == nil then
+        value = true
+    end
+    local store = self.stores[name]
+    local idx = entityId & INDEX_MASK
+    local pos = store.sparse[idx]
+    if not pos then
+        pos = store.count + 1
+        store.count = pos
+        store.dense[pos] = entityId
+        store.sparse[idx] = pos
+    end
+    store.data[pos] = value
+    return pos
+end
+
+--- Get a component value from a SparseSet store (or nil if absent).
+function World:getComponent(name, entityId)
+    local store = self.stores[name]
+    local pos = store.sparse[entityId & INDEX_MASK]
+    if not pos then
+        return nil
+    end
+    return store.data[pos]
+end
+
+--- Fast existence check for either a SparseSet store or a SoA store.
+function World:has(name, entityId)
+    local store = self.soaStores[name] or self.stores[name]
+    if not store then
+        return false
+    end
+    return store.sparse[entityId & INDEX_MASK] ~= nil
+end
+
+--- Remove a component from a SparseSet store using O(1) swap-and-pop.
+function World:removeComponent(name, entityId)
+    local store = self.stores[name]
+    local idx = entityId & INDEX_MASK
+    local pos = store.sparse[idx]
+    if not pos then
+        return false
+    end
+    self:_removeStoreAt(store, idx, pos)
+    return true
+end
+
+function World:_removeStoreAt(store, idx, pos)
+    local last = store.count
+    if pos ~= last then
+        local lastId = store.dense[last]
+        store.dense[pos] = lastId
+        store.data[pos] = store.data[last]
+        store.sparse[lastId & INDEX_MASK] = pos
+    end
+    store.dense[last] = nil
+    store.data[last] = nil
+    store.sparse[idx] = nil
+    store.count = last - 1
+end
+
+-- ============================================================================
+-- Phased System Scheduler & Fixed Timestep Loop
+-- ============================================================================
+
+--- Register a system function into a phase with ascending execution order.
+function World:addSystem(phase, fn, order)
+    local list = self.phases[phase]
+    if not list then
+        list = {}
+        self.phases[phase] = list
+    end
+    list[#list + 1] = { fn = fn, order = order or 100 }
+    table_sort(list, function(a, b)
+        return a.order < b.order
+    end)
+end
+
+--- Execute all systems in a single phase.
+function World:runPhase(phase, dt)
+    local list = self.phases[phase]
+    if not list then
+        return
+    end
+    for i = 1, #list do
+        list[i].fn(self, dt)
+    end
+end
+
+--- Advance the world by frame delta time using fixed-timestep accumulation.
+--- Runs: input -> fixed_update (0..maxSubSteps) -> collision -> cleanup -> render_sync
+function World:step(dt)
+    if dt > 0.1 then
+        dt = 0.1
+    end
+
+    self:runPhase("input", dt)
+
+    local fixedDt = self.fixedDt
+    local acc = self.accumulator + dt
+    local steps = 0
+    local maxSteps = self.maxSubSteps
+
+    while acc >= fixedDt and steps < maxSteps do
+        self:runPhase("fixed_update", fixedDt)
+        self:runPhase("collision", fixedDt)
+        self:runPhase("cleanup", fixedDt)
+        self:flush()
+        acc = acc - fixedDt
+        steps = steps + 1
+    end
+
+    self.accumulator = acc
+    self:runPhase("render_sync", dt)
+    return steps
+end
+
+--- Reset all entities and component stores while keeping registered stores/systems.
+function World:clearEntities()
+    local hooks = self.destroyHooks
+    if self.destroyHookCount > 0 then
+        for idx = 1, self.nextIndex do
+            if self.aliveFlags[idx] then
+                local id = packId(idx, self.generations[idx])
+                for h = 1, self.destroyHookCount do
+                    hooks[h](id, self)
+                end
+            end
+        end
+    end
+
+    for i = 1, self.soaCount do
+        local store = self.soaList[i]
+        store.dense = {}
+        store.sparse = {}
+        store.count = 0
+        for f = 1, store.fieldCount do
+            store[store.fields[f]] = {}
+        end
+    end
+
+    for i = 1, self.storeCount do
+        local store = self.storeList[i]
+        store.dense = {}
+        store.data = {}
+        store.sparse = {}
+        store.count = 0
+    end
+
+    self.nextIndex = 0
+    self.aliveCount = 0
+    self.generations = {}
+    self.aliveFlags = {}
+    self.freeList = {}
+    self.freeCount = 0
+    self.pendingDestroy = {}
+    self.pendingDestroySet = {}
+    self.pendingDestroyCount = 0
+    self.accumulator = 0.0
+end
+
+return World

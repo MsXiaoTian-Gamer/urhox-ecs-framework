@@ -1,0 +1,74 @@
+# UrhoX + Lua 5.4 深度性能优化指南
+
+UrhoX（TapTap 制造底层引擎）使用 **Lua 5.4** 驱动游戏逻辑，底层渲染、场景图与物理由 C++ 实现。性能瓶颈通常出现在三个地方：**Lua GC 停顿**、**Lua/C++ 跨边界调用开销**、以及 **不连续内存导致的哈希表查表开销**。
+
+## 1. Lua 5.4 内存与 GC 调优
+
+### 启用分代 GC（Generational Mode）
+Lua 5.4 原生支持分代 GC，对游戏每帧产生的少量短命对象友好得多：
+
+```lua
+-- 在 main.lua 启动阶段调用一次
+collectgarbage("generational", 20, 100)
+```
+
+如果实现了严格的零分配热循环，甚至可以在战斗高潮期采用受控步进 GC，避免自动触发 Full GC 卡顿：
+
+```lua
+-- 战斗阶段每帧手动推进微量 GC，而非让引擎随机触发大停顿
+collectgarbage("step", 2)
+```
+
+### 热循环「五不准」原则
+在 `Update` / `FixedUpdate` 遍历数百上千个实体时，严格遵守以下规则：
+
+1. **不创建临时表 `{}`**：用模块级预分配的 `scratch` 表或 `Pool` 复用。
+2. **不创建匿名闭包 `function() ... end`**：把回调函数提取到模块级 `local` 函数。
+3. **不拼接字符串 `..`**：空间哈希坐标、日志 Key、状态组合全部用整数位运算编码。
+4. **不在循环内 `new` C++ 绑定对象**：避免 `Vector3(x, y, z)`、`Color(r, g, b, a)`、`Quaternion(...)`。改为复用模块级对象并修改其 `.x/.y/.z` 字段。
+5. **不频繁查全局表 `_G`**：在模块顶部缓存 `local math_sqrt = math.sqrt`、`local math_floor = math.floor`、`local table_remove = table.remove`。
+
+## 2. 为什么 SoA 比传统对象表快 3x-8x
+
+传统 OOP 写法：
+```lua
+-- 慢：每个实体一个独立 Hash Table，缓存不友好，且嵌套查找多次哈希
+for i = 1, #entities do
+    local e = entities[i]
+    e.pos.x = e.pos.x + e.vel.vx * dt
+    e.pos.y = e.pos.y + e.vel.vy * dt
+end
+```
+
+Data-Oriented SoA 写法：
+```lua
+-- 快：全是紧凑数组（Array Part），无哈希冲突，局部引用消除表查找
+local px, py = pos.x, pos.y
+local vx, vy = vel.vx, vel.vy
+for i = 1, n do
+    px[i] = px[i] + vx[i] * dt
+    py[i] = py[i] + vy[i] * dt
+end
+```
+
+在 Lua 5.4 中，紧凑整数索引表会完全落在内部 `array` 段中，访问只需一次数组下标偏移；而字符串键会走哈希表探测。
+
+## 3. UrhoX C++/Lua 跨边界优化
+
+每次在 Lua 中调用 `node:GetPosition()` 或 `node:SetPosition(...)` 都会跨越 Lua/C++ 绑定层。
+
+- **不要把 UrhoX Node 当作状态存储**：不要每帧 `local p = node:GetPosition(); p.x = p.x + dx; node:SetPosition(p)`。正确做法是在 Lua SoA 里完成全部物理与逻辑计算，最后只在 `render_sync` 阶段向 UrhoX Node 写入一次结果。
+- **2D 大量同屏优先 NanoVG 批绘制**：1,000 颗子弹用 1,000 个 UrhoX `Node` + `StaticSprite2D` 会显著增加场景树遍历成本；改用 NanoVG 在单个绘制回调中直接读取 ECS 的 `pos.x / pos.y` 数组绘制，可轻松稳定 60 FPS。
+- **3D 节点必须用 `LOCAL` 模式池化**：
+  - `scene:CreateChild("Enemy", LOCAL)` 避免默认的 `REPLICATED` 模式开销。
+  - 回收节点时调用 `node:SetEnabled(false)` 并移出视野，不要 `node:Remove()` 后再 `CreateChild()`。
+
+## 4. 性能诊断清单
+
+| 指标 | 目标值（60 FPS） | 排查手段 |
+| :--- | :--- | :--- |
+| 单帧总耗时 | `< 16.6 ms` | 统计 `os.clock()` 或引擎帧时间 |
+| ECS 逻辑 + 碰撞耗时 | `< 4.0 ms` | 对 `fixed_update` 与 `collision` 阶段分别计时 |
+| 稳态每帧 GC 增量 | `< 2 KB/frame` | 连续 300 帧记录 `collectgarbage("count")` 差值 |
+| 同屏 1,000 实体碰撞查询 | `< 1.5 ms` | 确认 `SpatialHash` 的 `cellSize` 为实体直径的 2-4 倍 |
+| 运行时日志报错 | `0 errors` | 检查 `.maker/logs/runtime/runtime.log` |

@@ -9,18 +9,21 @@ Pool.__index = Pool
 --- @param resetFn function|nil Optional reset(obj) invoked on release.
 --- @param initialSize number|nil Optional prewarm count.
 function Pool.new(createFn, resetFn, initialSize)
-    local self = setmetatable({
-        createFn = createFn,
-        resetFn = resetFn,
-        items = {},
-        count = 0,
-        created = 0,
-    }, Pool)
+    local self = setmetatable({}, Pool)
+    self:_init(createFn, resetFn, initialSize)
+    return self
+end
+
+function Pool:_init(createFn, resetFn, initialSize)
+    self.createFn = createFn
+    self.resetFn = resetFn
+    self.items = {}
+    self.count = 0
+    self.created = 0
 
     if initialSize and initialSize > 0 then
         self:prewarm(initialSize)
     end
-    return self
 end
 
 --- Pre-allocate objects into the pool during scene initialization.

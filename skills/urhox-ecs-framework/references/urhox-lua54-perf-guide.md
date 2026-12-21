@@ -25,7 +25,7 @@ collectgarbage("step", 2)
 1. **不创建临时表 `{}`**：用模块级预分配的 `scratch` 表或 `Pool` 复用。
 2. **不创建匿名闭包 `function() ... end`**：把回调函数提取到模块级 `local` 函数。
 3. **不拼接字符串 `..`**：空间哈希坐标、日志 Key、状态组合全部用整数位运算编码。
-4. **不在循环内 `new` C++ 绑定对象**：避免 `Vector3(x, y, z)`、`Color(r, g, b, a)`、`Quaternion(...)`。改为复用模块级对象并修改其 `.x/.y/.z` 字段。
+4. **不在循环内 `new` tolua C++ 绑定对象**：避免每帧为每个实体创建 `Quaternion(...)`、`Color(r, g, b, a)`、`VariantMap()` 或 `nvgRGBA(...)`；改为模块级缓存或复用 `scratchRot:FromEulerAngles(...)`。（注：UrhoX 中 `Vector2` / `Vector3` 是 Lua 原生值类型而非 tolua userdata，无 C++ userdata GC，但赋值与传参均为值拷贝，切勿写 `node.position.x = 10`，须通过 `node:SetPosition(...)` 整体写回。）
 5. **不频繁查全局表 `_G`**：在模块顶部缓存 `local math_sqrt = math.sqrt`、`local math_floor = math.floor`、`local table_remove = table.remove`。
 
 ## 2. 为什么 SoA 比传统对象表快 3x-8x

@@ -1,5 +1,5 @@
 --- UrhoX 3D LOCAL Node Pool Bridge
---- Pools LOCAL UrhoX 3D Nodes + StaticModels and syncs SoA transforms with zero Vector3 GC.
+--- Pools LOCAL UrhoX 3D Nodes + StaticModels and syncs SoA transforms while reusing Quaternion userdata.
 
 local Bridge3D = {}
 Bridge3D.__index = Bridge3D
@@ -34,27 +34,23 @@ end
 --- Create a 3D Node Pool Bridge.
 --- @param opts table { scene = urhoxScene, factories = { [key] = fn(scene) -> node } }
 function Bridge3D.new(opts)
-    opts = opts or {}
-    local scratchPos = nil
-    local scratchRot = nil
-    if Vector3 then
-        scratchPos = Vector3(0, 0, 0)
-    end
-    if Quaternion then
-        scratchRot = Quaternion(0, 0, 0)
-    end
+    local self = setmetatable({}, Bridge3D)
+    self:_init(opts)
+    return self
+end
 
-    return setmetatable({
-        scene = opts.scene,
-        factories = opts.factories or {},
-        pools = {},         -- prefabKey -> { n = count, [1..n] = node }
-        boundNodes = {},    -- entityIndex -> node
-        boundIds = {},      -- entityIndex -> packed entityId (stale-reference guard)
-        boundKeys = {},     -- entityIndex -> prefabKey
-        scratchPos = scratchPos,
-        scratchRot = scratchRot,
-        scratchScale = Vector3 and Vector3(1, 1, 1) or nil,
-    }, Bridge3D)
+function Bridge3D:_init(opts)
+    opts = opts or {}
+    self.scene = opts.scene
+    self.factories = opts.factories or {}
+    self.pools = {}         -- prefabKey -> { n = count, [1..n] = node }
+    self.boundNodes = {}    -- entityIndex -> node
+    self.boundIds = {}      -- entityIndex -> packed entityId (stale-reference guard)
+    self.boundKeys = {}     -- entityIndex -> prefabKey
+    -- Vector3 is a Lua native value type in UrhoX; Quaternion is tolua userdata and MUST be reused.
+    self.scratchPos = Vector3 and Vector3(0, 0, 0) or nil
+    self.scratchRot = Quaternion and Quaternion(0, 0, 0) or nil
+    self.scratchScale = Vector3 and Vector3(1, 1, 1) or nil
 end
 
 --- Convenience helper: automatically release bound 3D nodes when entities are destroyed.
@@ -176,7 +172,7 @@ function Bridge3D:releaseAll()
 end
 
 --- Batch-sync SoA 3D transforms (`x`, `y`, `z`, optional `yaw`, optional `sx`/`sy`/`sz`) into UrhoX 3D Nodes.
---- Reuses module-level `scratchPos` / `scratchRot` / `scratchScale` to avoid C++ userdata allocation per entity.
+--- Reuses `scratchRot` Quaternion userdata to avoid per-entity C++ userdata GC.
 function Bridge3D:syncTransforms(world, posStoreName)
     local pos = world:getSoA(posStoreName or "pos")
     if not pos then

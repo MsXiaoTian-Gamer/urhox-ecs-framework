@@ -38,22 +38,22 @@ end
 --- Mode A (NanoVG): pass `{ mode = "nanovg" }` (no UrhoX Node per entity; ideal for 500+ bullets/enemies).
 --- Mode B (StaticSprite2D Node Pool): pass `{ mode = "static_sprite2d", scene = scene, factories = { [key] = fn(scene) -> node } }`.
 function Bridge2D.new(opts)
-    opts = opts or {}
-    local scratchVec3 = nil
-    if Vector3 then
-        scratchVec3 = Vector3(0, 0, 0)
-    end
+    local self = setmetatable({}, Bridge2D)
+    self:_init(opts)
+    return self
+end
 
-    return setmetatable({
-        mode = opts.mode or "nanovg",
-        scene = opts.scene,
-        factories = opts.factories or {},
-        pools = {},         -- prefabKey -> { n = count, [1..n] = node }
-        boundNodes = {},    -- entityIndex -> node
-        boundIds = {},      -- entityIndex -> packed entityId (stale-reference guard)
-        boundKeys = {},     -- entityIndex -> prefabKey
-        scratchVec3 = scratchVec3,
-    }, Bridge2D)
+function Bridge2D:_init(opts)
+    opts = opts or {}
+    self.mode = opts.mode or "nanovg"
+    self.scene = opts.scene
+    self.factories = opts.factories or {}
+    self.pools = {}         -- prefabKey -> { n = count, [1..n] = node }
+    self.boundNodes = {}    -- entityIndex -> node
+    self.boundIds = {}      -- entityIndex -> packed entityId (stale-reference guard)
+    self.boundKeys = {}     -- entityIndex -> prefabKey
+    -- Vector3 is a Lua native value type in UrhoX (no C++ userdata GC).
+    self.scratchVec3 = Vector3 and Vector3(0, 0, 0) or nil
 end
 
 --- Convenience helper: automatically release bound nodes when entities are destroyed.
@@ -176,7 +176,7 @@ function Bridge2D:releaseAll()
     return released
 end
 
---- Sync SoA `pos` (`x`, `y`, optional `rot`) into bound UrhoX 2D Nodes with zero per-frame Vector3 allocations.
+--- Sync SoA `pos` (`x`, `y`, optional `rot`) into bound UrhoX 2D Nodes.
 function Bridge2D:syncSprites(world, posStoreName, zLayer)
     local pos = world:getSoA(posStoreName or "pos")
     if not pos then

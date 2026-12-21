@@ -17,17 +17,21 @@ Events.__index = Events
 --- Create a new reusable SoA frame event buffer.
 --- @param opts table|nil { maxEvents?: number }
 function Events.new(opts)
+    local self = setmetatable({}, Events)
+    self:_init(opts)
+    return self
+end
+
+function Events:_init(opts)
     opts = opts or {}
-    return setmetatable({
-        maxEvents = opts.maxEvents or 2048,
-        count = 0,
-        dropped = 0,
-        type = {},
-        a = {},
-        b = {},
-        c = {},
-        d = {},
-    }, Events)
+    self.maxEvents = opts.maxEvents or 2048
+    self.count = 0
+    self.dropped = 0
+    self.type = {}
+    self.a = {}
+    self.b = {}
+    self.c = {}
+    self.d = {}
 end
 
 --- Append an event with up to 4 scalar payload fields (zero table allocation).

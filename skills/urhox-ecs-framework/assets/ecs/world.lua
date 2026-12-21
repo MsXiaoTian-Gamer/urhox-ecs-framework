@@ -41,49 +41,49 @@ end
 --- Create a new ECS World.
 --- @param opts table|nil { maxEntities?: number, fixedDt?: number, maxSubSteps?: number }
 function World.new(opts)
+    local self = setmetatable({}, World)
+    self:_init(opts)
+    return self
+end
+
+--- Initialize instance fields in a colon method so EmmyLua/LuaLS infers all fields cleanly.
+function World:_init(opts)
     opts = opts or {}
-    local self = setmetatable({
-        maxEntities = opts.maxEntities or 16384,
-        fixedDt = opts.fixedDt or (1.0 / 60.0),
-        maxSubSteps = opts.maxSubSteps or 4,
-        accumulator = 0.0,
-        alpha = 0.0,
+    self.maxEntities = opts.maxEntities or 16384
+    self.fixedDt = opts.fixedDt or (1.0 / 60.0)
+    self.maxSubSteps = opts.maxSubSteps or 4
+    self.accumulator = 0.0
+    self.alpha = 0.0
 
-        nextIndex = 0,
-        aliveCount = 0,
-        generations = {},   -- index -> current generation (integer >= 1)
-        aliveFlags = {},    -- index -> boolean
-        freeList = {},      -- stack of recycled indices
-        freeCount = 0,
+    self.nextIndex = 0
+    self.aliveCount = 0
+    self.generations = {}   -- index -> current generation (integer >= 1)
+    self.aliveFlags = {}    -- index -> boolean
+    self.freeList = {}      -- stack of recycled indices
+    self.freeCount = 0
 
-        soaStores = {},     -- name -> SoA store
-        soaList = {},       -- flat array of all SoA stores for fast entity teardown
-        soaCount = 0,
+    self.soaStores = {}     -- name -> SoA store
+    self.soaList = {}       -- flat array of all SoA stores for fast entity teardown
+    self.soaCount = 0
 
-        stores = {},        -- name -> SparseSet store
-        storeList = {},     -- flat array of all SparseSet stores
-        storeCount = 0,
+    self.stores = {}        -- name -> SparseSet store
+    self.storeList = {}     -- flat array of all SparseSet stores
+    self.storeCount = 0
 
-        -- Ping-pong buffers so destroyDeferred() called inside onDestroy hooks is never lost.
-        pendingA = {},
-        pendingB = {},
-        pendingDestroy = nil,
-        pendingDestroySet = {},
-        pendingDestroyCount = 0,
-
-        destroyHooks = {},
-        destroyHookCount = 0,
-
-        phases = {},        -- phaseName -> { { fn = fn, order = n }, ... }
-    }, World)
-
+    -- Ping-pong buffers so destroyDeferred() called inside onDestroy hooks is never lost.
+    self.pendingA = {}
+    self.pendingB = {}
     self.pendingDestroy = self.pendingA
+    self.pendingDestroySet = {}
+    self.pendingDestroyCount = 0
 
+    self.destroyHooks = {}
+    self.destroyHookCount = 0
+
+    self.phases = {}        -- phaseName -> { { fn = fn, order = n }, ... }
     for i = 1, #DEFAULT_PHASES do
         self.phases[DEFAULT_PHASES[i]] = {}
     end
-
-    return self
 end
 
 --- Expose ID helpers for advanced callers.

@@ -1,6 +1,6 @@
 ---
 name: urhox-ecs-framework
-version: 1.1.1
+version: 1.2.0
 updated: 2026-12-21
 description: Build and optimize high-performance Entity Component System (ECS) architectures for the UrhoX engine (Lua 5.4) and TapTap Maker games. Use whenever the user builds games with many entities (bullet hell, survivors, RTS, roguelike, physics swarms), optimizes UrhoX frame drops or Lua GC stutters, refactors OOP game loops into data-oriented ECS, or asks for UrhoX ECS architecture, SparseSet/SoA storage, spatial hashing, zero-GC event buffers, or UrhoX 2D/3D node pooling.
 ---
@@ -19,7 +19,7 @@ A data-oriented, zero-GC-hotspot Entity Component System (ECS) architecture and 
 
 1. **Packed Integer Entity IDs**: Encode `index` (low 24 bits) and `generation` (next 24 bits) into a single Lua 5.4 64-bit integer `(gen << 24) | idx`. Never allocate a table per entity.
 2. **SoA for Hot Numeric Data, SparseSet for General Components**: Store high-frequency numeric fields (`x, y, vx, vy, hp, r`) in parallel flat arrays (Structure of Arrays) so update loops iterate `1..n` with zero hash lookups. Use SparseSet (`denseEntities` + `denseData` + `sparse`) with O(1) swap-and-pop for general component tables.
-3. **Zero-Allocation Hot Loops**: Never construct `{}`, closures, strings (`x .. "," .. y`), or UrhoX `Vector3()`/`Quaternion()` userdata inside `Update` or `FixedUpdate` loops. Reuse pre-allocated scratch buffers and `out` tables.
+3. **Zero-Allocation Hot Loops**: Never construct `{}`, closures, strings (`x .. "," .. y`), or tolua C++ userdata (`Quaternion(...)`, `Color(...)`, `VariantMap()`) inside `Update` or `FixedUpdate` loops. Reuse pre-allocated scratch buffers, cached colors, and `out` tables. (Note: in UrhoX, `Vector2`/`Vector3` are Lua native value types with no C++ userdata GC, but they pass by value—never do `node.position.x = ...`; always write back via `node:SetPosition(...)`.)
 4. **Strict Simulation/Render Separation**: Keep all gameplay math in pure Lua ECS systems. Never read/write UrhoX `Node` transforms inside gameplay logic; sync transforms once per frame in a dedicated `render_sync` bridge system.
 5. **LOCAL Node Pooling in UrhoX**: UrhoX `CreateChild()` defaults to `REPLICATED`. Always create visual-only pooled nodes with `LOCAL` mode. When recycling prefabs that may contain child rendering components, call `node:SetDeepEnabled(false)` (NOT `SetEnabled(false)`, which leaves child nodes visible!) and restore the subtree with `node:ResetDeepEnabled()` (or `SetDeepEnabled(true)` for single-node/uniformly-enabled trees) upon re-acquire.
 
@@ -33,7 +33,7 @@ Copy or require the zero-dependency Lua 5.4 modules from `assets/ecs/` into the 
 - `assets/ecs/spatial_hash.lua` - Zero-GC 2D uniform grid spatial hash with 64-bit packed integer cell keys (±1B cells), reusable buckets, `shrink()` memory reclamation, and `stats()` diagnostics.
 - `assets/ecs/events.lua` - Zero-GC SoA frame event buffer (`push`, `clear`, `reset`) for hits, damage popups, SFX, and VFX triggers.
 - `assets/ecs/bridge_2d.lua` - UrhoX 2D render bridge supporting NanoVG single-path batch drawing (`drawNanoVGCircleBatch`, recommended for 500+ entities) and pooled `LOCAL` `StaticSprite2D` nodes (binding `Sprite2D` resources via `SetSprite`) with `bindWorld()` / `releaseAll()`.
-- `assets/ecs/bridge_3d.lua` - UrhoX 3D `LOCAL` Node pool bridge with reusable `Vector3` / `Quaternion` scratch objects (position, yaw, optional scale) and `bindWorld()` / `releaseAll()`.
+- `assets/ecs/bridge_3d.lua` - UrhoX 3D `LOCAL` Node pool bridge with reusable `Quaternion` userdata scratch objects (position, yaw, optional scale) and `bindWorld()` / `releaseAll()`.
 
 Read detailed references when needed:
 
@@ -108,9 +108,8 @@ For bullet hell, survivors, or crowd separation, never write nested O(N^2) loops
 
 ```lua
 local vg = nvgCreate(1)
-SubscribeToEvent(vg, "NanoVGRender", "HandleNanoVGRender")
 
-function HandleNanoVGRender(eventType, eventData)
+local function HandleNanoVGRender(eventType, eventData)
     local graphics = GetGraphics()
     local dpr = graphics:GetDPR()
     local width = graphics:GetWidth() / dpr
@@ -120,6 +119,9 @@ function HandleNanoVGRender(eventType, eventData)
     renderer.drawNanoVG(vg, state.world)
     nvgEndFrame(vg)
 end
+
+-- Declare the handler BEFORE subscribing (or use a global function defined above Start())
+SubscribeToEvent(vg, "NanoVGRender", HandleNanoVGRender)
 ```
 
 - **2D `StaticSprite2D` / 3D `StaticModel` node pools**: Use `Bridge2D` (`mode = "static_sprite2d"`) or `Bridge3D`. In UrhoX, **`Sprite2D` is a `Resource`**, NOT a scene component — your 2D factory must attach a **`StaticSprite2D`** component (`node:CreateComponent("StaticSprite2D", LOCAL)`) and bind a `Sprite2D` resource (`comp:SetSprite(cache:GetResource("Sprite2D", path))`). Call `bridge:bindWorld(world)` once to wire automatic generation-safe node recycling on entity destroy (`SetDeepEnabled(false)` on recycle, `ResetDeepEnabled()` on acquire), pre-warm pools at startup (`bridge:prewarm(prefabKey, count)`), and call `bridge:releaseAll()` on scene reset.
@@ -136,7 +138,7 @@ end
 
 - **Mutating stores during iteration**: Calling `world:destroy(e)` or `world:removeComponent(e, name)` directly inside a `1..count` loop swaps the last element into the current slot and can skip an entity. Always call `world:destroyDeferred(e)` inside systems and let `world:flush()` run in the `cleanup` phase.
 - **UrhoX `REPLICATED` node default**: Calling `scene:CreateChild("Unit")` without specifying `LOCAL` creates replicated nodes and triggers unnecessary networking/scene overhead. Always pass `LOCAL` for visual pool nodes.
-- **Per-frame `Vector3` allocation**: Calling `node:SetPosition(Vector3(x, y, z))` inside a 1,000-entity loop creates 1,000 C++ userdata objects per frame and triggers GC stutters. Reuse a single module-level `local scratchVec3 = Vector3(0, 0, 0)` and mutate `scratchVec3.x`, `scratchVec3.y`, `scratchVec3.z`.
+- **Per-frame `Quaternion` / `Color` userdata allocation & `Vector3` value semantics**: In UrhoX, `Vector2`/`Vector3` are Lua native value types (no C++ userdata GC, pass-by-value—so `node.position.x = 10` loses the write; always call `node:SetPosition(...)`), whereas `Quaternion(...)`, `Color(...)`, and `nvgRGBA(...)` allocate objects if called per entity per frame. Reuse a single scratch `Quaternion` via `q:FromEulerAngles(...)` and cache `Color` / `nvgRGBA` objects.
 - **Calling NanoVG outside `NanoVGRender` or omitting `nvgBeginFrame`/`nvgEndFrame`**: Drawing inside `Update` / `render_sync` will NOT display anything on screen in UrhoX. Always subscribe via `SubscribeToEvent(vg, "NanoVGRender", ...)` and surround draw calls with `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`.
 - **Confusing `Sprite2D` (Resource) with `StaticSprite2D` (Component)**: Calling `node:CreateComponent("Sprite2D", LOCAL)` fails because `Sprite2D` is a `Resource` loaded via `cache:GetResource("Sprite2D", path)`. Always create a `StaticSprite2D` component on the `LOCAL` node and call `staticSprite:SetSprite(sprite2dRes)`.
 - **Using `SetEnabled(false)` on multi-node prefabs**: `node:SetEnabled(false)` does NOT disable child nodes' rendering components. Always recycle pooled prefabs with `node:SetDeepEnabled(false)` and restore them with `node:ResetDeepEnabled()` (built into `Bridge2D` and `Bridge3D`).

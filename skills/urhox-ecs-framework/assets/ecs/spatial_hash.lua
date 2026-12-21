@@ -17,14 +17,18 @@ end
 --- Create a new 2D SpatialHash.
 --- @param cellSize number Recommended: 2x to 4x average entity diameter.
 function SpatialHash.new(cellSize)
+    local self = setmetatable({}, SpatialHash)
+    self:_init(cellSize)
+    return self
+end
+
+function SpatialHash:_init(cellSize)
     local size = cellSize or 64.0
-    return setmetatable({
-        cellSize = size,
-        invCellSize = 1.0 / size,
-        buckets = {},       -- cellKey -> { n = count, [1..n] = entityId }
-        activeKeys = {},    -- flat list of cellKeys touched this frame
-        activeCount = 0,
-    }, SpatialHash)
+    self.cellSize = size
+    self.invCellSize = 1.0 / size
+    self.buckets = {}       -- cellKey -> { n = count, [1..n] = entityId }
+    self.activeKeys = {}    -- flat list of cellKeys touched this frame
+    self.activeCount = 0
 end
 
 --- Clear all buckets in O(activeCells) with zero table allocations.

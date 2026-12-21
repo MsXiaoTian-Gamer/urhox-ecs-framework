@@ -20,7 +20,7 @@
   - **防悬空引用强化**：`setSoA()` / `setComponent()` / `has()` / `getComponent()` / `getSoAIndex()` / `removeComponent()` / `removeSoA()` / `clearEntities()` / `Bridge:release()` 全链路分代校验。
 - **UrhoX 专属渲染桥接**：
   - `Bridge2D`：支持 **NanoVG 单路径批绘制模式**（`drawNanoVGCircleBatch`，在 `NanoVGRender` 事件中以 `nvgBeginFrame` / `nvgEndFrame` 包围调用，500~5,000+ 实体零 Node 创建）与 **`StaticSprite2D` `LOCAL` 节点池模式**（挂载 `StaticSprite2D` 组件并设置 `Sprite2D` 资源，`SetDeepEnabled(false)` / `ResetDeepEnabled()`、`bindWorld` / `releaseAll`）。
-  - `Bridge3D`：支持 `LOCAL` 3D 节点池（`SetDeepEnabled(false)` / `ResetDeepEnabled()`）与模块级 `Vector3` / `Quaternion` 复用（位置、yaw、可选 scale），消除 Lua/C++ 跨边界 GC。
+  - `Bridge3D`：支持 `LOCAL` 3D 节点池（`SetDeepEnabled(false)` / `ResetDeepEnabled()`）与模块级 `Quaternion` userdata 复用（位置、yaw、可选 scale），消除 Lua/C++ 跨边界 GC。
 
 ## 目录结构
 

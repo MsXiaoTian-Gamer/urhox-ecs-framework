@@ -45,10 +45,17 @@
 ├── examples/
 │   └── survivors_2d_demo.lua                    # 2D 割草/弹幕 ECS 完整示例
 ├── docs/
-│   └── TAPTAP_POST.md                           # TapTap 制造社区发布贴模板
+│   ├── TAPTAP_POST.md                           # TapTap 制造社区发布贴模板
+│   ├── urhox_ecs_game_demo_compare.mp4          # 割草/弹幕游戏性能对比演示视频
+│   └── urhox_ecs_perf_demo.mp4                  # ECS 框架性能测试演示视频
 ├── LICENSE
 └── README.md
 ```
+
+## 演示视频
+
+- [游戏实战性能对比演示（urhox_ecs_game_demo_compare.mp4）](docs/urhox_ecs_game_demo_compare.mp4)
+- [ECS 性能基准演示（urhox_ecs_perf_demo.mp4）](docs/urhox_ecs_perf_demo.mp4)
 
 ## 安装与使用
 

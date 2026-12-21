@@ -85,15 +85,15 @@ https://github.com/user-attachments/assets/2afcf934-4dba-445a-b077-d64e3a16c81f
 npx skills add MsXiaoTian-Gamer/urhox-ecs-framework
 ```
 
-### 2. 导入到 TapTap 制造 / Skill 管理面板
+### 2. 在 TapTap 制造 SkillHub 一键安装（推荐）
 
-执行打包脚本生成标准 Skill ZIP 包：
+- **TapTap 制造 SkillHub 主页**：https://maker.taptap.cn/skills/@msxiaotian/urhox-ecs-framework
+
+如需本地打包标准 Skill ZIP 备份，可执行：
 
 ```bash
 bash skills/urhox-ecs-framework/scripts/package_skill.sh
 ```
-
-生成的 `dist/urhox-ecs-framework.zip` 可直接上传至 Skill 面板或分享到 TapTap 制造社区。
 
 ### 3. 直接在 UrhoX 项目中引入 ECS 库
 

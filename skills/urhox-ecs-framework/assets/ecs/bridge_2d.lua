@@ -6,6 +6,31 @@ Bridge2D.__index = Bridge2D
 
 local INDEX_MASK = 0xFFFFFF
 
+--- Toggle a node and its entire descendant subtree cleanly in UrhoX.
+--- SetEnabled(false) alone does NOT hide child rendering components.
+--- Uses SetDeepEnabled(false) on recycle, and ResetDeepEnabled() (or SetDeepEnabled(true)) on acquire
+--- so prefabs with intentionally-disabled children preserve their original subtree state.
+local function setNodeTreeEnabled(node, enabled)
+    if not node then
+        return
+    end
+    if enabled then
+        if node.ResetDeepEnabled then
+            node:ResetDeepEnabled()
+        elseif node.SetDeepEnabled then
+            node:SetDeepEnabled(true)
+        elseif node.SetEnabled then
+            node:SetEnabled(true)
+        end
+    else
+        if node.SetDeepEnabled then
+            node:SetDeepEnabled(false)
+        elseif node.SetEnabled then
+            node:SetEnabled(false)
+        end
+    end
+end
+
 --- Create a 2D Bridge.
 --- Mode A (NanoVG): pass `{ mode = "nanovg" }` (no UrhoX Node per entity; ideal for 500+ bullets/enemies).
 --- Mode B (Sprite2D Node Pool): pass `{ mode = "sprite2d", scene = scene, factories = { [key] = fn(scene) -> node } }`.
@@ -58,9 +83,7 @@ function Bridge2D:prewarm(prefabKey, count)
     end
     for _ = 1, count do
         local node = factory(self.scene)
-        if node and node.SetEnabled then
-            node:SetEnabled(false)
-        end
+        setNodeTreeEnabled(node, false)
         pool.n = pool.n + 1
         pool[pool.n] = node
     end
@@ -88,9 +111,7 @@ function Bridge2D:acquireNode(entityId, prefabKey)
         node = factory(self.scene)
     end
 
-    if node and node.SetEnabled then
-        node:SetEnabled(true)
-    end
+    setNodeTreeEnabled(node, true)
     self.boundNodes[idx] = node
     self.boundIds[idx] = entityId
     self.boundKeys[idx] = prefabKey
@@ -109,9 +130,7 @@ function Bridge2D:release(entityId)
     self.boundIds[idx] = nil
     self.boundKeys[idx] = nil
 
-    if node.SetEnabled then
-        node:SetEnabled(false)
-    end
+    setNodeTreeEnabled(node, false)
     local pool = self.pools[key]
     if not pool then
         pool = { n = 0 }
@@ -133,9 +152,7 @@ function Bridge2D:releaseAll()
         boundNodes[idx] = nil
         boundIds[idx] = nil
         boundKeys[idx] = nil
-        if node.SetEnabled then
-            node:SetEnabled(false)
-        end
+        setNodeTreeEnabled(node, false)
         local pool = self.pools[key]
         if not pool then
             pool = { n = 0 }
@@ -183,6 +200,9 @@ function Bridge2D:syncSprites(world, posStoreName, zLayer)
 end
 
 --- NanoVG batch draw helper: iterates a SoA `pos` store and invokes `drawItemFn(vg, entityId, x, y, denseIdx)`.
+--- IMPORTANT: Must be called inside UrhoX's `SubscribeToEvent(vg, "NanoVGRender", ...)` handler,
+--- wrapped between `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`.
+--- Do NOT call from `Update` or `world`'s `render_sync` phase.
 --- Avoid creating closures when calling: pass a module-level function as `drawItemFn`.
 function Bridge2D:drawNanoVGBatch(vg, world, posStoreName, drawItemFn)
     local pos = world:getSoA(posStoreName or "pos")
@@ -198,6 +218,8 @@ end
 
 --- NanoVG single-path batch circle helper for high-density uniform entities (bullets, XP orbs, enemies).
 --- Issues ONE nvgBeginPath / nvgFill call for the entire tag store instead of N draw calls (5x-15x faster).
+--- IMPORTANT: Must be called inside UrhoX's `SubscribeToEvent(vg, "NanoVGRender", ...)` handler,
+--- wrapped between `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`.
 function Bridge2D:drawNanoVGCircleBatch(vg, world, tagStoreName, posStoreName, radius, cachedColor)
     local tags = world:getStore(tagStoreName)
     local pos = world:getSoA(posStoreName or "pos")

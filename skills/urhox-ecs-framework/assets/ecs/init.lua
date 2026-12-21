@@ -3,7 +3,7 @@
 
 local M = {}
 
-M.VERSION = "1.1.0"
+M.VERSION = "1.1.1"
 M.World = require("ecs.world")
 M.Pool = require("ecs.pool")
 M.SpatialHash = require("ecs.spatial_hash")

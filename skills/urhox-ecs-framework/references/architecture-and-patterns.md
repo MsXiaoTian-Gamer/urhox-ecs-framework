@@ -42,7 +42,7 @@ end
 2. **`fixed_update`**：以固定步长（`1/60s`）运行移动、AI、技能冷却、弹道更新。
 3. **`collision`**：清空并重建 `SpatialHash`，执行宽相/窄相检测；命中后只修改数值或调用 `world:destroyDeferred(e)`，不立即删除。
 4. **`cleanup`**：统一执行 `world:flush()`，完成延迟销毁、组件 Swap-and-Pop 压缩与 ID 回收，并触发 `onDestroy` 钩子回收渲染节点。
-5. **`render_sync`**：以显示帧率将最终状态同步给 UrhoX NanoVG / Sprite2D / 3D Node。
+5. **`render_sync`**：仅以显示帧率将最终变换同步给 Sprite2D / 3D Node 池。NanoVG 绘制必须单独放在 `SubscribeToEvent(vg, "NanoVGRender", ...)` 回调中并以 `nvgBeginFrame` / `nvgEndFrame` 包围（不得在 `render_sync` 中直接调用）。
 
 ## 4. 延迟销毁与事件队列
 

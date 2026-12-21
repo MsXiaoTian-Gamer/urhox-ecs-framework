@@ -59,6 +59,7 @@ end
 
 - **不要把 UrhoX Node 当作状态存储**：不要每帧 `local p = node:GetPosition(); p.x = p.x + dx; node:SetPosition(p)`。正确做法是在 Lua SoA 里完成全部物理与逻辑计算，最后只在 `render_sync` 阶段向 UrhoX Node 写入一次结果。
 - **2D 大量同屏优先 NanoVG 单路径批绘制**：
+  - **生命周期铁律**：NanoVG 绘制**必须在 `SubscribeToEvent(vg, "NanoVGRender", ...)` 回调内执行**，并以 `nvgBeginFrame(vg, width, height, dpr)` 与 `nvgEndFrame(vg)` 包围；严禁放在 `Update` 或 `render_sync` 阶段，否则画面不会显示。
   - 1,000 颗子弹不要用 1,000 个 UrhoX `Node`，也不要对每颗子弹单独 `nvgBeginPath() + nvgFill()` 或调用 `nvgRGBA(...)`。
   - 正确做法是**缓存颜色对象 + 同类同色实体合并为单次 `nvgBeginPath() / nvgFill()`**（可直接使用 `Bridge2D:drawNanoVGCircleBatch`），绘制开销可再降 5x-15x：
     ```lua
@@ -77,7 +78,7 @@ end
   - 物理与逻辑固定 `1/60s` 运行，在 `render_sync` 阶段利用 `local alpha = world:getAlpha()` 对 `prevX/prevY` 与 `x/y` 做线性插值，消除 120Hz 屏幕上的微抖动。
 - **3D 节点必须用 `LOCAL` 模式池化**：
   - `scene:CreateChild("Enemy", LOCAL)` 避免默认的 `REPLICATED` 模式开销。
-  - 回收节点时调用 `node:SetEnabled(false)` 并移出视野，不要 `node:Remove()` 后再 `CreateChild()`。
+  - 回收节点时调用 `node:SetDeepEnabled(false)`（**不要**只用 `SetEnabled(false)`，否则子节点上的渲染组件仍可能继续显示），重新取出时用 `node:ResetDeepEnabled()` 恢复子树原状态，不要 `node:Remove()` 后再 `CreateChild()`。
 
 ## 4. 性能诊断清单
 

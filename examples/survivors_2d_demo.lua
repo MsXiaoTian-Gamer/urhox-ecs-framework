@@ -199,6 +199,16 @@ end
 
 --- High-performance NanoVG single-path batch rendering:
 --- Issues ONE nvgBeginPath / nvgFill per entity category with cached colors (5x-15x faster than per-entity draws).
+--- IMPORTANT: Call M.drawNanoVG(vg) ONLY inside UrhoX's `SubscribeToEvent(vg, "NanoVGRender", ...)` handler,
+--- wrapped between `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`!
+--- Example in main.lua:
+---   function HandleNanoVGRender(eventType, eventData)
+---       local graphics = GetGraphics()
+---       local dpr = graphics:GetDPR()
+---       nvgBeginFrame(vg, graphics:GetWidth() / dpr, graphics:GetHeight() / dpr, dpr)
+---       demo.drawNanoVG(vg)
+---       nvgEndFrame(vg)
+---   end
 function M.drawNanoVG(vg)
     if not COLOR_BULLET then
         COLOR_BULLET = nvgRGBA(255, 220, 90, 255)

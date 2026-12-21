@@ -44,7 +44,18 @@ do
     check(w:getSoAIndex("pos", e1) == nil, "stale e1 getSoAIndex must be nil")
     check(not w:removeComponent("tag", e1), "stale e1 removeComponent must fail")
     check(not w:removeSoA("pos", e1), "stale e1 removeSoA must fail")
+    check(w:setSoA("pos", e1, -1, -2) == nil, "stale e1 setSoA must return nil")
+    check(w:setComponent("info", e1, { name = "corrupted" }) == nil, "stale e1 setComponent must return nil")
+    local posStore = w:getSoA("pos")
+    local infoStore = w:getStore("info")
+    local e2Pos = w:getSoAIndex("pos", e2)
+    check(e2Pos ~= nil and posStore.dense[e2Pos] == e2, "e2 pos dense ID must remain intact")
+    check(posStore.x[e2Pos] == 99 and posStore.y[e2Pos] == 88, "e2 pos values must remain intact")
+    check(infoStore.dense[infoStore.sparse[e2 & 0xFFFFFF]] == e2, "e2 info dense ID must remain intact")
     check(w:getComponent("info", e2).name == "new", "e2 component must remain intact")
+    w:destroy(e2)
+    check(w:setSoA("pos", e2, 5, 6) == nil, "dead entity setSoA must return nil")
+    check(w:setComponent("tag", e2, true) == nil, "dead entity setComponent must return nil")
 end
 
 -- 2. clearEntities() preserves generation counters
@@ -137,9 +148,13 @@ end
 do
     local function makeMockNode()
         return {
-            enabled = true,
+            deepEnabled = true,
+            resetCalls = 0,
+            setEnabledCalls = 0,
             x = 0, y = 0, z = 0,
-            SetEnabled = function(self, flag) self.enabled = flag end,
+            SetDeepEnabled = function(self, flag) self.deepEnabled = flag end,
+            ResetDeepEnabled = function(self) self.deepEnabled = true; self.resetCalls = self.resetCalls + 1 end,
+            SetEnabled = function(self, _flag) self.setEnabledCalls = self.setEnabledCalls + 1 end,
             SetPosition = function(self, v) self.x, self.y, self.z = v.x, v.y, v.z end,
             SetPosition2D = function(self, x, y) self.x, self.y = x, y end,
         }
@@ -154,16 +169,26 @@ do
 
     local a = w:spawn()
     local nodeA = b2:acquireNode(a, "unit")
-    check(nodeA.enabled == true, "acquired node must be enabled")
+    check(nodeA.deepEnabled == true and nodeA.resetCalls == 1, "acquired node must call ResetDeepEnabled")
+    check(nodeA.setEnabledCalls == 0, "must prefer SetDeepEnabled/ResetDeepEnabled over SetEnabled")
     w:destroy(a)
-    check(nodeA.enabled == false, "bindWorld must auto-release on destroy")
+    check(nodeA.deepEnabled == false, "bindWorld must auto-release with SetDeepEnabled(false)")
 
     local b = w:spawn()
     local nodeB = b2:acquireNode(b, "unit")
     b2:release(a) -- stale ID!
-    check(nodeB.enabled == true, "stale release must NOT disable new entity's node")
+    check(nodeB.deepEnabled == true, "stale release must NOT disable new entity's node")
     local released = b2:releaseAll()
-    check(released == 1 and nodeB.enabled == false, "releaseAll must recycle active node")
+    check(released == 1 and nodeB.deepEnabled == false, "releaseAll must recycle active node with SetDeepEnabled(false)")
+
+    local b3 = ECS.Bridge3D.new({})
+    b3:registerPrefab("prop", makeMockNode)
+    b3:prewarm("prop", 1)
+    local p = w:spawn()
+    local nodeP = b3:acquireNode(p, "prop")
+    check(nodeP.deepEnabled == true and nodeP.resetCalls == 1 and nodeP.setEnabledCalls == 0, "Bridge3D must use deep enable APIs")
+    b3:release(p)
+    check(nodeP.deepEnabled == false and nodeP.setEnabledCalls == 0, "Bridge3D release must call SetDeepEnabled(false)")
 end
 
 print(string.format("All %d ECS checks passed!", passed))

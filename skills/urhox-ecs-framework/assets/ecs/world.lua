@@ -266,9 +266,16 @@ function World:getSoA(name)
 end
 
 --- Add or overwrite an entity's SoA component values by positional args matching fields (up to 8 fields).
---- Returns the dense index inside the SoA store.
+--- Generation-checked: rejects dead or stale entity IDs so recycled slots can never be corrupted.
+--- Returns the dense index inside the SoA store, or nil if the entity is dead/stale or store is missing.
 function World:setSoA(name, entityId, v1, v2, v3, v4, v5, v6, v7, v8)
+    if not self:isAlive(entityId) then
+        return nil
+    end
     local store = self.soaStores[name]
+    if not store then
+        return nil
+    end
     local idx = entityId & INDEX_MASK
     local pos = store.sparse[idx]
     if not pos then
@@ -276,8 +283,6 @@ function World:setSoA(name, entityId, v1, v2, v3, v4, v5, v6, v7, v8)
         store.count = pos
         store.dense[pos] = entityId
         store.sparse[idx] = pos
-    else
-        store.dense[pos] = entityId
     end
 
     local fields = store.fields
@@ -375,11 +380,19 @@ end
 
 --- Attach or overwrite a component in a SparseSet store.
 --- For tag components, pass `true` (or omit value, defaults to `true`).
+--- Generation-checked: rejects dead or stale entity IDs so recycled slots can never be corrupted.
+--- Returns the dense index inside the SparseSet store, or nil if the entity is dead/stale or store is missing.
 function World:setComponent(name, entityId, value)
+    if not self:isAlive(entityId) then
+        return nil
+    end
+    local store = self.stores[name]
+    if not store then
+        return nil
+    end
     if value == nil then
         value = true
     end
-    local store = self.stores[name]
     local idx = entityId & INDEX_MASK
     local pos = store.sparse[idx]
     if not pos then
@@ -387,8 +400,6 @@ function World:setComponent(name, entityId, value)
         store.count = pos
         store.dense[pos] = entityId
         store.sparse[idx] = pos
-    else
-        store.dense[pos] = entityId
     end
     store.data[pos] = value
     return pos

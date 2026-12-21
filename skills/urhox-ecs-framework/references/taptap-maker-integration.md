@@ -36,7 +36,23 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
    - 提供 `renderer.sync(world)` 与 `renderer.drawNanoVG(vg, world)`，严禁在渲染层修改游戏血量/状态。
 4. **`main.lua`**：
    - 在 `Start()` 中设置 `collectgarbage("generational", 20, 100)`，初始化 `state` 和 `renderer`。
-   - 在 `HandleUpdate(eventType, eventData)` 中使用固定步长累加器驱动 `state.step(dt)`，并调用 `renderer.sync(state.world)`。
+   - 若使用 NanoVG 批绘制模式，必须在 `Start()` 中创建上下文并订阅 `NanoVGRender` 事件：
+     ```lua
+     local vg = nvgCreate(1)
+     SubscribeToEvent(vg, "NanoVGRender", "HandleNanoVGRender")
+
+     function HandleNanoVGRender(eventType, eventData)
+         local graphics = GetGraphics()
+         local dpr = graphics:GetDPR()
+         local width = graphics:GetWidth() / dpr
+         local height = graphics:GetHeight() / dpr
+
+         nvgBeginFrame(vg, width, height, dpr)
+         renderer.drawNanoVG(vg, state.world)
+         nvgEndFrame(vg)
+     end
+     ```
+   - 在 `HandleUpdate(eventType, eventData)` 中使用固定步长累加器驱动 `state.step(dt)`（仅同步 Sprite2D / 3D Node 变换；**不要**在此处直接调用 NanoVG 绘制）。
 
 ## TapTap 制造构建与验收检查
 

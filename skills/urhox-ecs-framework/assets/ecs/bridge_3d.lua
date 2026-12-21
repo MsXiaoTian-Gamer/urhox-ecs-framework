@@ -6,6 +6,31 @@ Bridge3D.__index = Bridge3D
 
 local INDEX_MASK = 0xFFFFFF
 
+--- Toggle a node and its entire descendant subtree cleanly in UrhoX.
+--- SetEnabled(false) alone does NOT hide child rendering components (e.g. weapons, armor, FX meshes).
+--- Uses SetDeepEnabled(false) on recycle, and ResetDeepEnabled() (or SetDeepEnabled(true)) on acquire
+--- so prefabs with intentionally-disabled children preserve their original subtree state.
+local function setNodeTreeEnabled(node, enabled)
+    if not node then
+        return
+    end
+    if enabled then
+        if node.ResetDeepEnabled then
+            node:ResetDeepEnabled()
+        elseif node.SetDeepEnabled then
+            node:SetDeepEnabled(true)
+        elseif node.SetEnabled then
+            node:SetEnabled(true)
+        end
+    else
+        if node.SetDeepEnabled then
+            node:SetDeepEnabled(false)
+        elseif node.SetEnabled then
+            node:SetEnabled(false)
+        end
+    end
+end
+
 --- Create a 3D Node Pool Bridge.
 --- @param opts table { scene = urhoxScene, factories = { [key] = fn(scene) -> node } }
 function Bridge3D.new(opts)
@@ -68,9 +93,7 @@ function Bridge3D:prewarm(prefabKey, count)
     end
     for _ = 1, count do
         local node = factory(self.scene)
-        if node and node.SetEnabled then
-            node:SetEnabled(false)
-        end
+        setNodeTreeEnabled(node, false)
         pool.n = pool.n + 1
         pool[pool.n] = node
     end
@@ -98,9 +121,7 @@ function Bridge3D:acquireNode(entityId, prefabKey)
         node = factory(self.scene)
     end
 
-    if node and node.SetEnabled then
-        node:SetEnabled(true)
-    end
+    setNodeTreeEnabled(node, true)
     self.boundNodes[idx] = node
     self.boundIds[idx] = entityId
     self.boundKeys[idx] = prefabKey
@@ -119,9 +140,7 @@ function Bridge3D:release(entityId)
     self.boundIds[idx] = nil
     self.boundKeys[idx] = nil
 
-    if node.SetEnabled then
-        node:SetEnabled(false)
-    end
+    setNodeTreeEnabled(node, false)
     local pool = self.pools[key]
     if not pool then
         pool = { n = 0 }
@@ -143,9 +162,7 @@ function Bridge3D:releaseAll()
         boundNodes[idx] = nil
         boundIds[idx] = nil
         boundKeys[idx] = nil
-        if node.SetEnabled then
-            node:SetEnabled(false)
-        end
+        setNodeTreeEnabled(node, false)
         local pool = self.pools[key]
         if not pool then
             pool = { n = 0 }

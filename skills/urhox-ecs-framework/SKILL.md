@@ -1,6 +1,6 @@
 ---
 name: urhox-ecs-framework
-version: 1.1.0
+version: 1.1.1
 updated: 2026-12-21
 description: Build and optimize high-performance Entity Component System (ECS) architectures for the UrhoX engine (Lua 5.4) and TapTap Maker games. Use whenever the user builds games with many entities (bullet hell, survivors, RTS, roguelike, physics swarms), optimizes UrhoX frame drops or Lua GC stutters, refactors OOP game loops into data-oriented ECS, or asks for UrhoX ECS architecture, SparseSet/SoA storage, spatial hashing, zero-GC event buffers, or UrhoX 2D/3D node pooling.
 ---
@@ -21,7 +21,7 @@ A data-oriented, zero-GC-hotspot Entity Component System (ECS) architecture and 
 2. **SoA for Hot Numeric Data, SparseSet for General Components**: Store high-frequency numeric fields (`x, y, vx, vy, hp, r`) in parallel flat arrays (Structure of Arrays) so update loops iterate `1..n` with zero hash lookups. Use SparseSet (`denseEntities` + `denseData` + `sparse`) with O(1) swap-and-pop for general component tables.
 3. **Zero-Allocation Hot Loops**: Never construct `{}`, closures, strings (`x .. "," .. y`), or UrhoX `Vector3()`/`Quaternion()` userdata inside `Update` or `FixedUpdate` loops. Reuse pre-allocated scratch buffers and `out` tables.
 4. **Strict Simulation/Render Separation**: Keep all gameplay math in pure Lua ECS systems. Never read/write UrhoX `Node` transforms inside gameplay logic; sync transforms once per frame in a dedicated `render_sync` bridge system.
-5. **LOCAL Node Pooling in UrhoX**: UrhoX `CreateChild()` defaults to `REPLICATED`. Always create visual-only pooled nodes with `LOCAL` mode and toggle `SetEnabled(false)` / off-screen parking instead of creating and destroying nodes mid-frame.
+5. **LOCAL Node Pooling in UrhoX**: UrhoX `CreateChild()` defaults to `REPLICATED`. Always create visual-only pooled nodes with `LOCAL` mode. When recycling prefabs that may contain child rendering components, call `node:SetDeepEnabled(false)` (NOT `SetEnabled(false)`, which leaves child nodes visible!) and restore the subtree with `node:ResetDeepEnabled()` (or `SetDeepEnabled(true)` for single-node/uniformly-enabled trees) upon re-acquire.
 
 ## Bundled Assets and References
 
@@ -73,7 +73,7 @@ Order systems into deterministic phases so structural mutations never corrupt ac
 2. `fixed_update` - Run movement, AI steering, timers, and physics at a fixed `dt` (e.g. `1 / 60`).
 3. `collision` - Rebuild `SpatialHash` and resolve broad-phase + narrow-phase hits; queue dead entities via `world:destroyDeferred(e)`.
 4. `cleanup` - Call `world:flush()` once to compact SparseSets and recycle entity IDs.
-5. `render_sync` - Push surviving positions to `Bridge2D` (NanoVG / Sprite2D) or `Bridge3D` (`LOCAL` Node pool).
+5. `render_sync` - Sync surviving entity transforms to pooled `Bridge2D` (Sprite2D) or `Bridge3D` (`LOCAL` Node pool) scene nodes. **Do NOT issue NanoVG draw calls here** — NanoVG rendering must run inside the `NanoVGRender` event handler wrapped in `nvgBeginFrame` / `nvgEndFrame` (see Step 4).
 
 ```lua
 world:addSystem("fixed_update", function(w, dt)
@@ -104,8 +104,25 @@ For bullet hell, survivors, or crowd separation, never write nested O(N^2) loops
 
 ### Step 4: Connect the UrhoX Render Bridge
 
-- **2D high-density (500+ bullets/enemies)**: Use `Bridge2D` in NanoVG mode with **single-path batching** (`bridge:drawNanoVGCircleBatch(vg, world, "tag_bullet", "pos", 4.0, cachedColor)`). Always cache `nvgRGBA(...)` colors at module/init level and issue one `nvgBeginPath` / `nvgFill` per entity type instead of per entity. Zero UrhoX `Node` objects are created.
-- **2D sprite / 3D meshes**: Use `Bridge2D` Sprite2D mode or `Bridge3D`. Call `bridge:bindWorld(world)` once to wire automatic generation-safe node recycling on entity destroy, pre-warm pools at startup (`bridge:prewarm(prefabKey, count)`), and call `bridge:releaseAll()` on scene reset.
+- **2D high-density (500+ bullets/enemies)**: Use `Bridge2D` in NanoVG mode with **single-path batching** (`bridge:drawNanoVGCircleBatch(vg, world, "tag_bullet", "pos", 4.0, cachedColor)`). Always cache `nvgRGBA(...)` colors at module/init level and issue one `nvgBeginPath` / `nvgFill` per entity type instead of per entity. **Crucial UrhoX lifecycle**: subscribe with `SubscribeToEvent(vg, "NanoVGRender", "HandleNanoVGRender")` and wrap all NanoVG draw calls inside `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)` (never call NanoVG drawing from `Update` or `world:step()`'s `render_sync` phase, or nothing renders):
+
+```lua
+local vg = nvgCreate(1)
+SubscribeToEvent(vg, "NanoVGRender", "HandleNanoVGRender")
+
+function HandleNanoVGRender(eventType, eventData)
+    local graphics = GetGraphics()
+    local dpr = graphics:GetDPR()
+    local width = graphics:GetWidth() / dpr
+    local height = graphics:GetHeight() / dpr
+
+    nvgBeginFrame(vg, width, height, dpr)
+    renderer.drawNanoVG(vg, state.world)
+    nvgEndFrame(vg)
+end
+```
+
+- **2D sprite / 3D meshes**: Use `Bridge2D` Sprite2D mode or `Bridge3D`. Call `bridge:bindWorld(world)` once to wire automatic generation-safe node recycling on entity destroy (`SetDeepEnabled(false)` on recycle, `ResetDeepEnabled()` on acquire), pre-warm pools at startup (`bridge:prewarm(prefabKey, count)`), and call `bridge:releaseAll()` on scene reset.
 - **Frame events (hits/damage/SFX)**: Use `ECS.Events.new({ maxEvents = 1024 })` to push scalar event payloads in collision/update systems, consume in VFX/UI/SFX systems, and call `events:clear()` once per frame (zero GC).
 
 ### Step 5: Verify Performance and Runtime Cleanliness
@@ -120,6 +137,9 @@ For bullet hell, survivors, or crowd separation, never write nested O(N^2) loops
 - **Mutating stores during iteration**: Calling `world:destroy(e)` or `world:removeComponent(e, name)` directly inside a `1..count` loop swaps the last element into the current slot and can skip an entity. Always call `world:destroyDeferred(e)` inside systems and let `world:flush()` run in the `cleanup` phase.
 - **UrhoX `REPLICATED` node default**: Calling `scene:CreateChild("Unit")` without specifying `LOCAL` creates replicated nodes and triggers unnecessary networking/scene overhead. Always pass `LOCAL` for visual pool nodes.
 - **Per-frame `Vector3` allocation**: Calling `node:SetPosition(Vector3(x, y, z))` inside a 1,000-entity loop creates 1,000 C++ userdata objects per frame and triggers GC stutters. Reuse a single module-level `local scratchVec3 = Vector3(0, 0, 0)` and mutate `scratchVec3.x`, `scratchVec3.y`, `scratchVec3.z`.
+- **Calling NanoVG outside `NanoVGRender` or omitting `nvgBeginFrame`/`nvgEndFrame`**: Drawing inside `Update` / `render_sync` will NOT display anything on screen in UrhoX. Always subscribe via `SubscribeToEvent(vg, "NanoVGRender", ...)` and surround draw calls with `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`.
+- **Using `SetEnabled(false)` on multi-node prefabs**: `node:SetEnabled(false)` does NOT disable child nodes' rendering components. Always recycle pooled prefabs with `node:SetDeepEnabled(false)` and restore them with `node:ResetDeepEnabled()` (built into `Bridge2D` and `Bridge3D`).
+- **Writing components with stale entity IDs**: `World:setSoA` and `World:setComponent` validate `isAlive(entityId)` (including generation) and return `nil` on dead/stale IDs so recycled slots are never corrupted. Always check return values or avoid retaining raw IDs without validity checks.
 - **Per-entity NanoVG draw calls & color allocation**: Calling `nvgBeginPath()` + `nvgFillColor(nvgRGBA(...))` + `nvgFill()` inside a 1,000-entity loop wastes 5x-15x draw overhead and allocates colors every frame. Cache `nvgRGBA` colors and batch same-color shapes into a single `nvgBeginPath()` / `nvgFill()` (or use `Bridge2D:drawNanoVGCircleBatch`).
 - **String keys in Spatial Hash**: Never key spatial grid cells with `cx .. "," .. cy`. String interning in Lua 5.4 allocates memory and hashes strings every frame. Always pack 64-bit integer keys `((cx & 0x7FFFFFFF) << 31) | (cy & 0x7FFFFFFF)`.
 - **Resetting `generations` on restart**: Never wipe generation counters inside `clearEntities()`; doing so lets pre-restart cached IDs falsely pass `isAlive()`. `World:clearEntities()` preserves and increments generations automatically.

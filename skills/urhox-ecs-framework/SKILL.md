@@ -13,7 +13,7 @@ A data-oriented, zero-GC-hotspot Entity Component System (ECS) architecture and 
 - Building UrhoX / TapTap Maker games with 200 to 10,000+ active entities (survivors, bullet hell, tower defense, roguelike, swarm simulations).
 - Diagnosing or fixing frame-time spikes, Lua 5.4 GC pauses, or C++/Lua bridge bottlenecks in UrhoX.
 - Refactoring coupled OOP entity tables or heavy `Scene:CreateChild()` loops into decoupled, cache-friendly ECS modules.
-- Setting up reusable 2D (NanoVG / Sprite2D) or 3D (`LOCAL` Node + `StaticModel`) render bridges on top of pure Lua simulation state.
+- Setting up reusable 2D (NanoVG / `LOCAL` Node + `StaticSprite2D`) or 3D (`LOCAL` Node + `StaticModel`) render bridges on top of pure Lua simulation state.
 
 ## Core Architecture Principles
 
@@ -32,7 +32,7 @@ Copy or require the zero-dependency Lua 5.4 modules from `assets/ecs/` into the 
 - `assets/ecs/pool.lua` - Zero-GC table/object pool with reset callbacks.
 - `assets/ecs/spatial_hash.lua` - Zero-GC 2D uniform grid spatial hash with 64-bit packed integer cell keys (±1B cells), reusable buckets, `shrink()` memory reclamation, and `stats()` diagnostics.
 - `assets/ecs/events.lua` - Zero-GC SoA frame event buffer (`push`, `clear`, `reset`) for hits, damage popups, SFX, and VFX triggers.
-- `assets/ecs/bridge_2d.lua` - UrhoX 2D render bridge supporting NanoVG single-path batch drawing (`drawNanoVGCircleBatch`, recommended for 500+ entities) and pooled `LOCAL` Sprite2D nodes with `bindWorld()` / `releaseAll()`.
+- `assets/ecs/bridge_2d.lua` - UrhoX 2D render bridge supporting NanoVG single-path batch drawing (`drawNanoVGCircleBatch`, recommended for 500+ entities) and pooled `LOCAL` `StaticSprite2D` nodes (binding `Sprite2D` resources via `SetSprite`) with `bindWorld()` / `releaseAll()`.
 - `assets/ecs/bridge_3d.lua` - UrhoX 3D `LOCAL` Node pool bridge with reusable `Vector3` / `Quaternion` scratch objects (position, yaw, optional scale) and `bindWorld()` / `releaseAll()`.
 
 Read detailed references when needed:
@@ -73,7 +73,7 @@ Order systems into deterministic phases so structural mutations never corrupt ac
 2. `fixed_update` - Run movement, AI steering, timers, and physics at a fixed `dt` (e.g. `1 / 60`).
 3. `collision` - Rebuild `SpatialHash` and resolve broad-phase + narrow-phase hits; queue dead entities via `world:destroyDeferred(e)`.
 4. `cleanup` - Call `world:flush()` once to compact SparseSets and recycle entity IDs.
-5. `render_sync` - Sync surviving entity transforms to pooled `Bridge2D` (Sprite2D) or `Bridge3D` (`LOCAL` Node pool) scene nodes. **Do NOT issue NanoVG draw calls here** — NanoVG rendering must run inside the `NanoVGRender` event handler wrapped in `nvgBeginFrame` / `nvgEndFrame` (see Step 4).
+5. `render_sync` - Sync surviving entity transforms to pooled `Bridge2D` (`StaticSprite2D` nodes) or `Bridge3D` (`LOCAL` `StaticModel` Node pool) scene nodes. **Do NOT issue NanoVG draw calls here** — NanoVG rendering must run inside the `NanoVGRender` event handler wrapped in `nvgBeginFrame` / `nvgEndFrame` (see Step 4).
 
 ```lua
 world:addSystem("fixed_update", function(w, dt)
@@ -122,7 +122,7 @@ function HandleNanoVGRender(eventType, eventData)
 end
 ```
 
-- **2D sprite / 3D meshes**: Use `Bridge2D` Sprite2D mode or `Bridge3D`. Call `bridge:bindWorld(world)` once to wire automatic generation-safe node recycling on entity destroy (`SetDeepEnabled(false)` on recycle, `ResetDeepEnabled()` on acquire), pre-warm pools at startup (`bridge:prewarm(prefabKey, count)`), and call `bridge:releaseAll()` on scene reset.
+- **2D `StaticSprite2D` / 3D `StaticModel` node pools**: Use `Bridge2D` (`mode = "static_sprite2d"`) or `Bridge3D`. In UrhoX, **`Sprite2D` is a `Resource`**, NOT a scene component — your 2D factory must attach a **`StaticSprite2D`** component (`node:CreateComponent("StaticSprite2D", LOCAL)`) and bind a `Sprite2D` resource (`comp:SetSprite(cache:GetResource("Sprite2D", path))`). Call `bridge:bindWorld(world)` once to wire automatic generation-safe node recycling on entity destroy (`SetDeepEnabled(false)` on recycle, `ResetDeepEnabled()` on acquire), pre-warm pools at startup (`bridge:prewarm(prefabKey, count)`), and call `bridge:releaseAll()` on scene reset.
 - **Frame events (hits/damage/SFX)**: Use `ECS.Events.new({ maxEvents = 1024 })` to push scalar event payloads in collision/update systems, consume in VFX/UI/SFX systems, and call `events:clear()` once per frame (zero GC).
 
 ### Step 5: Verify Performance and Runtime Cleanliness
@@ -138,6 +138,7 @@ end
 - **UrhoX `REPLICATED` node default**: Calling `scene:CreateChild("Unit")` without specifying `LOCAL` creates replicated nodes and triggers unnecessary networking/scene overhead. Always pass `LOCAL` for visual pool nodes.
 - **Per-frame `Vector3` allocation**: Calling `node:SetPosition(Vector3(x, y, z))` inside a 1,000-entity loop creates 1,000 C++ userdata objects per frame and triggers GC stutters. Reuse a single module-level `local scratchVec3 = Vector3(0, 0, 0)` and mutate `scratchVec3.x`, `scratchVec3.y`, `scratchVec3.z`.
 - **Calling NanoVG outside `NanoVGRender` or omitting `nvgBeginFrame`/`nvgEndFrame`**: Drawing inside `Update` / `render_sync` will NOT display anything on screen in UrhoX. Always subscribe via `SubscribeToEvent(vg, "NanoVGRender", ...)` and surround draw calls with `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`.
+- **Confusing `Sprite2D` (Resource) with `StaticSprite2D` (Component)**: Calling `node:CreateComponent("Sprite2D", LOCAL)` fails because `Sprite2D` is a `Resource` loaded via `cache:GetResource("Sprite2D", path)`. Always create a `StaticSprite2D` component on the `LOCAL` node and call `staticSprite:SetSprite(sprite2dRes)`.
 - **Using `SetEnabled(false)` on multi-node prefabs**: `node:SetEnabled(false)` does NOT disable child nodes' rendering components. Always recycle pooled prefabs with `node:SetDeepEnabled(false)` and restore them with `node:ResetDeepEnabled()` (built into `Bridge2D` and `Bridge3D`).
 - **Writing components with stale entity IDs**: `World:setSoA` and `World:setComponent` validate `isAlive(entityId)` (including generation) and return `nil` on dead/stale IDs so recycled slots are never corrupted. Always check return values or avoid retaining raw IDs without validity checks.
 - **Per-entity NanoVG draw calls & color allocation**: Calling `nvgBeginPath()` + `nvgFillColor(nvgRGBA(...))` + `nvgFill()` inside a 1,000-entity loop wastes 5x-15x draw overhead and allocates colors every frame. Cache `nvgRGBA` colors and batch same-color shapes into a single `nvgBeginPath()` / `nvgFill()` (or use `Bridge2D:drawNanoVGCircleBatch`).

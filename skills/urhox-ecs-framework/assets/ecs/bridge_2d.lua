@@ -1,5 +1,8 @@
---- UrhoX 2D Render Bridge (NanoVG Batch Mode + Pooled LOCAL Sprite2D Mode)
+--- UrhoX 2D Render Bridge (NanoVG Batch Mode + Pooled LOCAL StaticSprite2D Mode)
 --- Keeps gameplay ECS completely decoupled from UrhoX rendering APIs.
+--- NOTE: In UrhoX, `Sprite2D` is a Resource (loaded via `cache:GetResource("Sprite2D", path)`),
+--- NOT a scene component. Pooled 2D scene nodes must attach a `StaticSprite2D` component and
+--- assign the `Sprite2D` resource via `staticSprite:SetSprite(sprite2dRes)`.
 
 local Bridge2D = {}
 Bridge2D.__index = Bridge2D
@@ -33,7 +36,7 @@ end
 
 --- Create a 2D Bridge.
 --- Mode A (NanoVG): pass `{ mode = "nanovg" }` (no UrhoX Node per entity; ideal for 500+ bullets/enemies).
---- Mode B (Sprite2D Node Pool): pass `{ mode = "sprite2d", scene = scene, factories = { [key] = fn(scene) -> node } }`.
+--- Mode B (StaticSprite2D Node Pool): pass `{ mode = "static_sprite2d", scene = scene, factories = { [key] = fn(scene) -> node } }`.
 function Bridge2D.new(opts)
     opts = opts or {}
     local scratchVec3 = nil
@@ -61,8 +64,16 @@ function Bridge2D:bindWorld(world)
     end)
 end
 
---- Register a UrhoX Sprite2D node factory for `sprite2d` mode.
+--- Register a UrhoX `StaticSprite2D` node factory for `static_sprite2d` mode.
 --- IMPORTANT: Always create visual pool nodes with `LOCAL` mode in UrhoX.
+--- `Sprite2D` is a Resource, NOT a component — create a `StaticSprite2D` component and call `:SetSprite(...)`.
+--- Example factory:
+---   function(scene)
+---       local node = scene:CreateChild("", LOCAL)
+---       local comp = node:CreateComponent("StaticSprite2D", LOCAL)
+---       comp:SetSprite(cache:GetResource("Sprite2D", "Urho2D/Unit.png"))
+---       return node
+---   end
 function Bridge2D:registerPrefab(prefabKey, factoryFn)
     self.factories[prefabKey] = factoryFn
     if not self.pools[prefabKey] then
@@ -89,7 +100,7 @@ function Bridge2D:prewarm(prefabKey, count)
     end
 end
 
---- Bind a pooled Sprite2D UrhoX node to an entity.
+--- Bind a pooled `StaticSprite2D` UrhoX node to an entity.
 function Bridge2D:acquireNode(entityId, prefabKey)
     local idx = entityId & INDEX_MASK
     local existing = self.boundNodes[idx]

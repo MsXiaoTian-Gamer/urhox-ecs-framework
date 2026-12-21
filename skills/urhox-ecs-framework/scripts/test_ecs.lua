@@ -162,7 +162,7 @@ do
 
     local w = ECS.World.new({ maxEntities = 16 })
     w:registerSoA("pos", { "x", "y", "z" })
-    local b2 = ECS.Bridge2D.new({ mode = "sprite2d" })
+    local b2 = ECS.Bridge2D.new({ mode = "static_sprite2d" })
     b2:registerPrefab("unit", makeMockNode)
     b2:prewarm("unit", 2)
     b2:bindWorld(w)

@@ -31,7 +31,7 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
    - 注册 `input`、`fixed_update`、`collision`、`cleanup` 系统。
    - 提供 `state.init()`、`state.spawnEnemy(...)`、`state.step(dt)`。
 3. **`renderer.lua`**：
-   - 初始化 `Bridge2D`（NanoVG / Sprite2D）或 `Bridge3D`（`LOCAL` 节点池）。
+   - 初始化 `Bridge2D`（NanoVG / `StaticSprite2D` `LOCAL` 节点池，注意 `Sprite2D` 是 Resource，需挂载 `StaticSprite2D` 组件并调用 `:SetSprite(...)`）或 `Bridge3D`（`LOCAL` 节点池）。
    - 注册 `bridge:bindWorld(world)`，确保实体销毁时自动且分代安全地归还视觉资源（场景重置时调用 `bridge:releaseAll()`）。
    - 提供 `renderer.sync(world)` 与 `renderer.drawNanoVG(vg, world)`，严禁在渲染层修改游戏血量/状态。
 4. **`main.lua`**：
@@ -52,7 +52,7 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
          nvgEndFrame(vg)
      end
      ```
-   - 在 `HandleUpdate(eventType, eventData)` 中使用固定步长累加器驱动 `state.step(dt)`（仅同步 Sprite2D / 3D Node 变换；**不要**在此处直接调用 NanoVG 绘制）。
+   - 在 `HandleUpdate(eventType, eventData)` 中使用固定步长累加器驱动 `state.step(dt)`（仅同步 `StaticSprite2D` / 3D Node 变换；**不要**在此处直接调用 NanoVG 绘制）。
 
 ## TapTap 制造构建与验收检查
 

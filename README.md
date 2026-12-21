@@ -55,7 +55,7 @@
 ### 1. 通过 GitHub 安装为 Agent Skill（Codex / Claude / Antigravity / 通用 Agent）
 
 ```bash
-npx skills add <your-github-username>/urhox-ecs-framework
+npx skills add MsXiaoTian-Gamer/urhox-ecs-framework
 ```
 
 ### 2. 导入到 TapTap 制造 / Skill 管理面板

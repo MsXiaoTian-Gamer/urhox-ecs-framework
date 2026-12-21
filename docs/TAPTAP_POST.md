@@ -21,10 +21,10 @@
 
 ## 获取与使用方式
 
-- **GitHub 仓库**：`https://github.com/<your-github-username>/urhox-ecs-framework`
+- **GitHub 仓库**：`https://github.com/MsXiaoTian-Gamer/urhox-ecs-framework`
 - **一键安装为 AI Skill**：
   ```bash
-  npx skills add <your-github-username>/urhox-ecs-framework
+  npx skills add MsXiaoTian-Gamer/urhox-ecs-framework
   ```
 - **TapTap 制造 / Skill 面板导入**：在仓库 Releases 下载 `urhox-ecs-framework.zip` 直接导入，或把 `skills/urhox-ecs-framework/assets/ecs/` 复制到项目的 `scripts/ecs/` 目录即可开箱使用。
 

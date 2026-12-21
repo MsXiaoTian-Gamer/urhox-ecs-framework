@@ -41,7 +41,7 @@ end
 1. **`input`**：读取摇杆、键盘或触控输入，写入玩家实体组件。
 2. **`fixed_update`**：以固定步长（`1/60s`）运行移动、AI、技能冷却、弹道更新。
 3. **`collision`**：清空并重建 `SpatialHash`，执行宽相/窄相检测；命中后只修改数值或调用 `world:destroyDeferred(e)`，不立即删除。
-4. **`cleanup`**：统一执行 `world:flush()`，完成延迟销毁、组件 Swap-and-Pop 压缩与 ID 回收，并触发 `onDestroy` 钩子回收渲染节点。
+4. **`cleanup`**：执行帧末清理逻辑（如状态重置、消费瞬时事件等）。使用 `World:step()` 驱动循环时，框架会在 `cleanup` 阶段结束后**自动调用一次 `world:flush()`** 完成延迟销毁、组件 Swap-and-Pop 压缩与 ID 回收并触发 `onDestroy` 钩子，**切勿在 `cleanup` 系统内重复调用 `world:flush()`**（仅在手动逐阶段调用 `world:runPhase()` 时自行调用一次 `world:flush()`）。
 5. **`render_sync`**：仅以显示帧率将最终变换同步给 `StaticSprite2D` / 3D Node 池。NanoVG 绘制必须单独放在 `SubscribeToEvent(vg, "NanoVGRender", ...)` 回调中并以 `nvgBeginFrame` / `nvgEndFrame` 包围（不得在 `render_sync` 中直接调用）。
 
 ## 4. 延迟销毁与事件队列
@@ -51,7 +51,7 @@ SparseSet 删除第 `i` 个元素时，会把末尾第 `count` 个元素搬到�
 
 正确做法：
 - 在 `fixed_update` / `collision` 中调用 `world:destroyDeferred(e)`。
-- 在 `cleanup` 阶段统一 `world:flush()`。
+- 使用 `World:step()` 时，`cleanup` 阶段结束后会自动调用 `world:flush()`（不要在 `cleanup` 系统内重复调用）；若自行按阶段调用 `runPhase()`，则在 `cleanup` 后统一调用一次 `world:flush()`。
 
 ### 零 GC 帧内事件缓冲（`ECS.Events`）
 伤害数字、音效触发、爆炸粒子等瞬时事件，不要用发布-订阅闭包广播，直接使用内置的 `ECS.Events`：

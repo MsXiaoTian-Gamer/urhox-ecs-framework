@@ -39,7 +39,7 @@ Read detailed references when needed:
 
 - `references/urhox-lua54-perf-guide.md` - Lua 5.4 GC tuning, UrhoX C++ binding overhead rules, and profiling checklist.
 - `references/architecture-and-patterns.md` - Choosing SoA vs SparseSet, system phase order, event ring buffers, and collision patterns.
-- `references/taptap-maker-integration.md` - Integrating ECS cleanly into TapTap Maker's 4-layer project layout (`config.lua`, `state.lua`, `renderer.lua`, `main.lua`) and checking `runtime.log`.
+- `references/taptap-maker-integration.md` - Integrating ECS cleanly into TapTap Maker's 4-layer project layout (`config.lua`, `state.lua`, `renderer.lua`, `main.lua`) and checking runtime logs.
 
 ## Implementation Workflow
 
@@ -72,7 +72,7 @@ Order systems into deterministic phases so structural mutations never corrupt ac
 1. `input` - Sample player input and write target velocity or intent.
 2. `fixed_update` - Run movement, AI steering, timers, and physics at a fixed `dt` (e.g. `1 / 60`).
 3. `collision` - Rebuild `SpatialHash` and resolve broad-phase + narrow-phase hits; queue dead entities via `world:destroyDeferred(e)`.
-4. `cleanup` - Call `world:flush()` once to compact SparseSets and recycle entity IDs.
+4. `cleanup` - Run end-of-tick cleanup systems (e.g. resetting per-tick flags or consuming deferred events). **Do NOT call `world:flush()` inside a `cleanup` system when using `World:step()`** — `World:step()` automatically invokes `world:flush()` right after the `cleanup` phase to compact SparseSets and recycle entity IDs (only call `world:flush()` manually if you drive `world:runPhase()` yourself without `World:step()`).
 5. `render_sync` - Sync surviving entity transforms to pooled `Bridge2D` (`StaticSprite2D` nodes) or `Bridge3D` (`LOCAL` `StaticModel` Node pool) scene nodes. **Do NOT issue NanoVG draw calls here** — NanoVG rendering must run inside the `NanoVGRender` event handler wrapped in `nvgBeginFrame` / `nvgEndFrame` (see Step 4).
 
 ```lua
@@ -132,11 +132,11 @@ SubscribeToEvent(vg, "NanoVGRender", HandleNanoVGRender)
 1. Run `scripts/test_ecs.lua` and `scripts/benchmark.lua` (in Lua 5.4 or inside UrhoX startup hook) to verify stale-ID safety, chained `flush()`, spatial-hash accuracy, spawn/death churn, and frame-time budgets (16.6 ms for 60 FPS).
 2. Check `grid:stats()` (`activeCells`, `cachedBuckets`, `maxBucketSize`) and adjust `cellSize` so average bucket occupancy stays small; call `grid:shrink()` between waves if entities travel across large open maps.
 3. Check Lua memory delta over 600 frames (`collectgarbage("count")`). Steady-state frame allocation in hot loops should remain near 0 KB/frame.
-4. In TapTap Maker, build and inspect `.maker/logs/runtime/runtime.log` to confirm zero runtime errors and stable frame pacing.
+4. In TapTap Maker, build and inspect the cloud runtime logs (`/opt/log/dev/user_script.log`, plus `/opt/log/dev/server_user_script.log` for networked projects; or local preview logs when testing locally) to confirm zero runtime errors and stable frame pacing.
 
 ## Gotchas
 
-- **Mutating stores during iteration**: Calling `world:destroy(e)` or `world:removeComponent(e, name)` directly inside a `1..count` loop swaps the last element into the current slot and can skip an entity. Always call `world:destroyDeferred(e)` inside systems and let `world:flush()` run in the `cleanup` phase.
+- **Mutating stores during iteration**: Calling `world:destroy(e)` or `world:removeComponent(e, name)` directly inside a `1..count` loop swaps the last element into the current slot and can skip an entity. Always call `world:destroyDeferred(e)` inside systems and let `World:step()` invoke `world:flush()` automatically after the `cleanup` phase (or call `world:flush()` once yourself if driving `runPhase()` manually).
 - **UrhoX `REPLICATED` node default**: Calling `scene:CreateChild("Unit")` without specifying `LOCAL` creates replicated nodes and triggers unnecessary networking/scene overhead. Always pass `LOCAL` for visual pool nodes.
 - **Per-frame `Quaternion` / `Color` userdata allocation & `Vector3` value semantics**: In UrhoX, `Vector2`/`Vector3` are Lua native value types (no C++ userdata GC, pass-by-value—so `node.position.x = 10` loses the write; always call `node:SetPosition(...)`), whereas `Quaternion(...)`, `Color(...)`, and `nvgRGBA(...)` allocate objects if called per entity per frame. Reuse a single scratch `Quaternion` via `q:FromEulerAngles(...)` and cache `Color` / `nvgRGBA` objects.
 - **Calling NanoVG outside `NanoVGRender` or omitting `nvgBeginFrame`/`nvgEndFrame`**: Drawing inside `Update` / `render_sync` will NOT display anything on screen in UrhoX. Always subscribe via `SubscribeToEvent(vg, "NanoVGRender", ...)` and surround draw calls with `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`.

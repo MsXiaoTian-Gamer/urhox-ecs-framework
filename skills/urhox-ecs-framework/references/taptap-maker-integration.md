@@ -14,6 +14,7 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
     │   ├── pool.lua
     │   ├── spatial_hash.lua
     │   ├── events.lua
+    │   ├── timers.lua
     │   ├── bridge_2d.lua
     │   └── bridge_3d.lua
     ├── config.lua            # 纯数值配置（敌人属性、波次、技能参数、池大小）

@@ -201,4 +201,95 @@ do
     check(nodeP2.deepEnabled == false and nodeP2.setEnabledCalls == 0, "Bridge3D release must call SetDeepEnabled(false)")
 end
 
+-- 8. SpatialHash queryCircleExact & queryNearest (auto-targeting, stale-ID safe)
+do
+    local w = ECS.World.new({ maxEntities = 32 })
+    local pos = w:registerSoA("pos", { "x", "y" })
+    w:registerStore("tag_enemy")
+
+    local eNear = w:spawn()
+    local eMid = w:spawn()
+    local eCorner = w:spawn()
+    local eDead = w:spawn()
+    w:setSoA("pos", eNear, 10, 0)
+    w:setSoA("pos", eMid, 20, 0)
+    w:setSoA("pos", eCorner, 30, 30) -- inside AABB(0±35) but distance ~42.4 > 35!
+    w:setSoA("pos", eDead, 2, 0)
+    w:setComponent("tag_enemy", eNear, true)
+    w:setComponent("tag_enemy", eMid, true)
+
+    local grid = ECS.SpatialHash.new(32.0)
+    grid:insert(eNear, 10, 0)
+    grid:insert(eMid, 20, 0)
+    grid:insert(eCorner, 30, 30)
+    grid:insert(eDead, 2, 0)
+    w:destroy(eDead) -- stale ID still sitting in grid!
+
+    local out = {}
+    local nExact = grid:queryCircleExact(0, 0, 35.0, pos, out)
+    check(nExact == 2, "queryCircleExact must exclude corner and dead entity")
+
+    local best, dSq = grid:queryNearest(0, 0, 35.0, pos)
+    check(best == eNear and dSq == 100, "queryNearest must return closest live entity")
+
+    local function onlyMid(id) return id == eMid end
+    local bestFiltered, dSqF = grid:queryNearest(0, 0, 35.0, pos, onlyMid)
+    check(bestFiltered == eMid and dSqF == 400, "queryNearest filterFn must skip rejected candidates")
+
+    local bestNone = grid:queryNearest(500, 500, 10.0, pos)
+    check(bestNone == nil, "queryNearest must return nil when nothing in range")
+end
+
+-- 9. Zero-GC Timers (one-shot, repeating, infinite, cancel, dead-entity auto-prune)
+do
+    local w = ECS.World.new({ maxEntities = 32 })
+    local ev = ECS.Events.new({ maxEvents = 64 })
+    local timers = ECS.Timers.new({ maxTimers = 16 })
+    timers:bindWorld(w)
+
+    local e1 = w:spawn()
+    local e2 = w:spawn()
+    check(timers:add(e1, 10, 0.5), "one-shot timer added")
+    check(timers:add(e1, 20, 0.25, 0.25, 2), "repeating DOT timer added")
+    check(timers:add(e2, 30, 0.1, 0.1, 0), "infinite timer added")
+    check(timers:size() == 3, "3 active timers")
+
+    timers:step(0.25, ev)
+    local dotFired = 0
+    local infFired = 0
+    for i = 1, ev.count do
+        if ev.type[i] == 20 then dotFired = dotFired + 1 end
+        if ev.type[i] == 30 then infFired = infFired + 1 end
+    end
+    check(dotFired == 1 and infFired == 1, "expected DOT and infinite timer ticks")
+    ev:clear()
+
+    w:destroy(e2)
+    check(not timers:add(e2, 99, 0.1), "dead entity timer add must be rejected")
+    timers:step(0.25, ev)
+    check(timers:size() == 1, "only one-shot timer on e1 should remain (e2 pruned, DOT finished)")
+    check(timers:cancelTag(e1, 10) == 1 and timers:size() == 0, "cancelTag removes matching timer")
+end
+
+-- 10. World helpers: hasAll, getStoreCount, layerMatch, clearStore
+do
+    local w = ECS.World.new({ maxEntities = 16 })
+    w:registerSoA("pos", { "x", "y" })
+    w:registerSoA("hp", { "cur", "max" })
+    w:registerStore("tag_bullet")
+
+    local e = w:spawn()
+    w:setSoA("pos", e, 1, 2)
+    w:setSoA("hp", e, 50, 50)
+    w:setComponent("tag_bullet", e, true)
+
+    check(w:hasAll(e, "pos", "hp", "tag_bullet"), "hasAll should pass for all present components")
+    check(not w:hasAll(e, "pos", "missing_store"), "hasAll should fail when any component missing")
+    check(w:getStoreCount("tag_bullet") == 1, "getStoreCount should return 1")
+    check(ECS.World.layerMatch(1, 2, 2, 1), "symmetric layerMatch should be true")
+    check(not ECS.World.layerMatch(1, 4, 2, 4), "non-overlapping layerMatch should be false")
+    check(w:clearStore("tag_bullet") == 1 and w:getStoreCount("tag_bullet") == 0, "clearStore empties store")
+    check(w:isAlive(e) and w:has("pos", e), "clearStore must NOT destroy entity or other stores")
+end
+
 print(string.format("All %d ECS checks passed!", passed))

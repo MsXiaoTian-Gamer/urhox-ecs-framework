@@ -13,11 +13,12 @@
   - 高频数值（`pos`、`vel`、`hp`、`col`）采用 **Structure-of-Arrays（SoA）** 紧凑数组，热循环无哈希查找。
   - 低频/复杂对象（AI 状态、标签、配置）采用 **SparseSet**，O(1) Swap-and-Pop 增删。
 - **零 GC 热点设计**：
-  - **SpatialHash 2D 空间哈希**：64-bit 位打包整数格键（±10 亿格零冲突、零字符串拼接）+ 复用桶数组 + `shrink()` / `stats()` 诊断回收。
+  - **SpatialHash 2D 空间哈希**：64-bit 位打包整数格键（±10 亿格零冲突、零字符串拼接）+ 复用桶数组 + `queryCircleExact()` / `queryNearest()` 自动索敌 + `shrink()` / `stats()` 诊断回收。
   - **Object Pool**：支持 Table 与辅助对象复用。
   - **Events 零 GC 帧内事件缓冲**：SoA 布局并行数组（`push` / `clear` / `reset`），替代闭包广播。
+  - **Timers 零 GC 定时器 / 冷却 / DOT 调度（v1.3.0）**：SoA 并行数组，绑定 `World` 自动清理死实体，到期事件直推 `ECS.Events`。
   - **双缓冲延迟销毁队列（Ping-Pong `destroyDeferred` + `flush`）**：杜绝遍历中途删除与 `onDestroy` 链式销毁丢帧/泄露。
-  - **防悬空引用强化**：`setSoA()` / `setComponent()` / `has()` / `getComponent()` / `getSoAIndex()` / `removeComponent()` / `removeSoA()` / `clearEntities()` / `Bridge:release()` 全链路分代校验。
+  - **防悬空引用与便捷工具**：`setSoA()` / `setComponent()` / `has()` / `hasAll()` / `getComponent()` / `getSoAIndex()` / `removeComponent()` / `removeSoA()` / `clearEntities()` / `Bridge:acquireNode()` / `Bridge:release()` 全链路分代校验，并提供 `World.layerMatch()` / `getStoreCount()` / `clearStore()`。
 - **UrhoX 专属渲染桥接**：
   - `Bridge2D`：支持 **NanoVG 单路径批绘制模式**（`drawNanoVGCircleBatch`，在 `NanoVGRender` 事件中以 `nvgBeginFrame` / `nvgEndFrame` 包围调用，500~5,000+ 实体零 Node 创建）与 **`StaticSprite2D` `LOCAL` 节点池模式**（挂载 `StaticSprite2D` 组件并设置 `Sprite2D` 资源，`SetDeepEnabled(false)` / `ResetDeepEnabled()`、`bindWorld` / `releaseAll`）。
   - `Bridge3D`：支持 `LOCAL` 3D 节点池（`SetDeepEnabled(false)` / `ResetDeepEnabled()`）与模块级 `Quaternion` userdata 复用（位置、yaw、可选 scale），消除 Lua/C++ 跨边界 GC。
@@ -40,6 +41,7 @@
 │       │       ├── pool.lua
 │       │       ├── spatial_hash.lua
 │       │       ├── events.lua
+│       │       ├── timers.lua
 │       │       ├── bridge_2d.lua
 │       │       └── bridge_3d.lua
 │       └── scripts/

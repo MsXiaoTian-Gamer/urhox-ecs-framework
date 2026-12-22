@@ -1,8 +1,8 @@
 ---
 name: urhox-ecs-framework
-version: 1.2.0
-updated: 2026-12-21
-description: Build and optimize high-performance Entity Component System (ECS) architectures for the UrhoX engine (Lua 5.4) and TapTap Maker games. Use whenever the user builds games with many entities (bullet hell, survivors, RTS, roguelike, physics swarms), optimizes UrhoX frame drops or Lua GC stutters, refactors OOP game loops into data-oriented ECS, or asks for UrhoX ECS architecture, SparseSet/SoA storage, spatial hashing, zero-GC event buffers, or UrhoX 2D/3D node pooling.
+version: 1.3.0
+updated: 2026-12-22
+description: Build and optimize high-performance Entity Component System (ECS) architectures for the UrhoX engine (Lua 5.4) and TapTap Maker games. Use whenever the user builds games with many entities (bullet hell, survivors, RTS, roguelike, physics swarms), optimizes UrhoX frame drops or Lua GC stutters, refactors OOP game loops into data-oriented ECS, or asks for UrhoX ECS architecture, SparseSet/SoA storage, spatial hashing, auto-targeting, zero-GC timers/events, or UrhoX 2D/3D node pooling.
 ---
 # UrhoX High-Performance ECS Framework
 
@@ -27,11 +27,12 @@ A data-oriented, zero-GC-hotspot Entity Component System (ECS) architecture and 
 
 Copy or require the zero-dependency Lua 5.4 modules from `assets/ecs/` into the target project (for example under `scripts/ecs/`):
 
-- `assets/ecs/init.lua` - Unified module export (`World`, `Pool`, `SpatialHash`, `Events`, `Bridge2D`, `Bridge3D`).
-- `assets/ecs/world.lua` - Generational Entity IDs, SparseSet and SoA stores (up to 8 fields), generation-checked lookups (`has`, `getComponent`, `getSoAIndex`), ping-pong deferred destruction (`destroyDeferred` + `flush`), generation-preserving `clearEntities()`, phased system scheduler (`addSystem` / `removeSystem`), and fixed-timestep interpolation `getAlpha()`.
+- `assets/ecs/init.lua` - Unified module export (`World`, `Pool`, `SpatialHash`, `Events`, `Timers`, `Bridge2D`, `Bridge3D`).
+- `assets/ecs/world.lua` - Generational Entity IDs, SparseSet and SoA stores (up to 8 fields), generation-checked read/write/remove APIs (`setSoA`, `setComponent`, `has`, `hasAll`, `getComponent`, `getSoAIndex`, `removeSoA`, `removeComponent`), `getStoreCount()`, `clearStore()`, `World.layerMatch()`, ping-pong deferred destruction (`destroyDeferred` + auto `flush()` after `cleanup` in `World:step()`), generation-preserving `clearEntities()`, phased system scheduler (`addSystem` / `removeSystem`), and fixed-timestep interpolation `getAlpha()`.
 - `assets/ecs/pool.lua` - Zero-GC table/object pool with reset callbacks.
-- `assets/ecs/spatial_hash.lua` - Zero-GC 2D uniform grid spatial hash with 64-bit packed integer cell keys (±1B cells), reusable buckets, `shrink()` memory reclamation, and `stats()` diagnostics.
+- `assets/ecs/spatial_hash.lua` - Zero-GC 2D uniform grid spatial hash with 64-bit packed integer cell keys (±1B cells), reusable buckets, `queryRadius()`, `queryAABB()`, generation-checked `queryCircleExact()`, auto-targeting `queryNearest()`, `shrink()`, and `stats()`.
 - `assets/ecs/events.lua` - Zero-GC SoA frame event buffer (`push`, `clear`, `reset`) for hits, damage popups, SFX, and VFX triggers.
+- `assets/ecs/timers.lua` - Zero-GC SoA entity timer/cooldown/DOT scheduler (`bindWorld`, `add`, `cancelEntity`, `cancelTag`, `step` into `ECS.Events`, `clear`, `size`).
 - `assets/ecs/bridge_2d.lua` - UrhoX 2D render bridge supporting NanoVG single-path batch drawing (`drawNanoVGCircleBatch`, recommended for 500+ entities) and pooled `LOCAL` `StaticSprite2D` nodes (binding `Sprite2D` resources via `SetSprite`) with `bindWorld()` / `releaseAll()`.
 - `assets/ecs/bridge_3d.lua` - UrhoX 3D `LOCAL` Node pool bridge with reusable `Quaternion` userdata scratch objects (position, yaw, optional scale) and `bindWorld()` / `releaseAll()`.
 
@@ -100,7 +101,12 @@ For bullet hell, survivors, or crowd separation, never write nested O(N^2) loops
 
 1. Call `grid:clear()` at the start of the collision phase (resets bucket counts to `0` without reallocating tables).
 2. Insert active colliders via `grid:insert(entityId, x, y)`.
-3. Query neighbors with a reusable scratch table `local hits = {}; local n = grid:queryRadius(x, y, radius, hits)`.
+3. Query neighbors with a reusable scratch table:
+   - Broad-phase AABB candidates: `local n = grid:queryRadius(x, y, radius, hits)`
+   - Exact circle filter (generation-checked against `pos`): `local n = grid:queryCircleExact(x, y, radius, pos, hits)`
+   - Auto-aim / tower targeting: `local targetId, distSq = grid:queryNearest(x, y, maxRadius, pos, filterFn)`
+   - Bitwise collision filtering: `World.layerMatch(layerA, maskA, layerB, maskB)`
+4. For entity cooldowns, DOT ticks, or wave spawns without closure GC, use `ECS.Timers.new({ maxTimers = 2048 })`, call `timers:bindWorld(world)`, schedule with `timers:add(entityId, tag, delay, interval, repeats)`, and tick with `timers:step(dt, events)`.
 
 ### Step 4: Connect the UrhoX Render Bridge
 

@@ -86,9 +86,14 @@ function World:_init(opts)
     end
 end
 
---- Expose ID helpers for advanced callers.
+--- Expose ID & collision-layer helpers for advanced callers.
 World.unpackIndex = unpackIndex
 World.unpackGen = unpackGen
+
+--- Symmetric bitwise collision layer/mask check (zero GC, Lua 5.4 bitwise ops).
+function World.layerMatch(layerA, maskA, layerB, maskB)
+    return ((layerA & maskB) ~= 0) and ((layerB & maskA) ~= 0)
+end
 
 --- Spawn a new entity and return its packed integer ID.
 function World:spawn()
@@ -426,6 +431,57 @@ function World:has(name, entityId)
     end
     local pos = store.sparse[entityId & INDEX_MASK]
     return pos ~= nil and store.dense[pos] == entityId
+end
+
+--- Zero-allocation multi-component existence check for up to 4 stores (generation-checked).
+function World:hasAll(entityId, s1, s2, s3, s4)
+    if not entityId then
+        return false
+    end
+    if s1 and not self:has(s1, entityId) then return false end
+    if s2 and not self:has(s2, entityId) then return false end
+    if s3 and not self:has(s3, entityId) then return false end
+    if s4 and not self:has(s4, entityId) then return false end
+    return true
+end
+
+--- Return the live entity count stored in a SoA or SparseSet store in O(1).
+function World:getStoreCount(name)
+    local store = self.soaStores[name] or self.stores[name]
+    return store and store.count or 0
+end
+
+--- Clear a single SoA or SparseSet store in place without destroying the entities themselves.
+--- Useful for resetting temporary tags or buffs between phases/waves.
+function World:clearStore(name)
+    local soa = self.soaStores[name]
+    if soa then
+        local dense, sparse, count = soa.dense, soa.sparse, soa.count
+        for k = 1, count do
+            sparse[dense[k] & INDEX_MASK] = nil
+            dense[k] = nil
+        end
+        for f = 1, soa.fieldCount do
+            local arr = soa[soa.fields[f]]
+            for k = 1, count do
+                arr[k] = nil
+            end
+        end
+        soa.count = 0
+        return count
+    end
+    local store = self.stores[name]
+    if store then
+        local dense, data, sparse, count = store.dense, store.data, store.sparse, store.count
+        for k = 1, count do
+            sparse[dense[k] & INDEX_MASK] = nil
+            dense[k] = nil
+            data[k] = nil
+        end
+        store.count = 0
+        return count
+    end
+    return 0
 end
 
 --- Remove a component from a SparseSet store using O(1) swap-and-pop (generation-checked).

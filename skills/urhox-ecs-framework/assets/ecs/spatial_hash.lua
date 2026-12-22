@@ -151,4 +151,92 @@ function SpatialHash:queryAABB(minWorldX, minWorldY, maxWorldX, maxWorldY, outId
     return outCount
 end
 
+--- Exact circle query with broad-phase grid lookup + squared-distance narrow-phase filter.
+--- Generation-checked against `posStore` (`posStore.dense[pi] == id`).
+--- Writes matching live entity IDs into caller-provided `outIds` starting at index 1 (zero GC).
+function SpatialHash:queryCircleExact(x, y, radius, posStore, outIds)
+    local inv = self.invCellSize
+    local minX = math_floor((x - radius) * inv)
+    local maxX = math_floor((x + radius) * inv)
+    local minY = math_floor((y - radius) * inv)
+    local maxY = math_floor((y + radius) * inv)
+    local radSq = radius * radius
+
+    local buckets = self.buckets
+    local pSparse = posStore.sparse
+    local pDense = posStore.dense
+    local px, py = posStore.x, posStore.y
+    local outCount = 0
+
+    for cx = minX, maxX do
+        local rowBase = (cx & COORD_MASK) << 31
+        for cy = minY, maxY do
+            local bucket = buckets[rowBase | (cy & COORD_MASK)]
+            if bucket and bucket.n > 0 then
+                local bn = bucket.n
+                for i = 1, bn do
+                    local id = bucket[i]
+                    local pi = pSparse[id & 0xFFFFFF]
+                    if pi and pDense[pi] == id then
+                        local dx = px[pi] - x
+                        local dy = py[pi] - y
+                        if (dx * dx + dy * dy) <= radSq then
+                            outCount = outCount + 1
+                            outIds[outCount] = id
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return outCount
+end
+
+--- Find the nearest live entity within `maxRadius` (ideal for auto-aim, towers, RTS aggro).
+--- Optional `filterFn(entityId)` returns true/truthy to accept a candidate (pass a module-level function to avoid GC).
+--- Returns `bestEntityId, bestDistSq` (or `nil, nil` if none found).
+function SpatialHash:queryNearest(x, y, maxRadius, posStore, filterFn)
+    local inv = self.invCellSize
+    local minX = math_floor((x - maxRadius) * inv)
+    local maxX = math_floor((x + maxRadius) * inv)
+    local minY = math_floor((y - maxRadius) * inv)
+    local maxY = math_floor((y + maxRadius) * inv)
+    local bestDistSq = maxRadius * maxRadius
+    local bestId = nil
+
+    local buckets = self.buckets
+    local pSparse = posStore.sparse
+    local pDense = posStore.dense
+    local px, py = posStore.x, posStore.y
+
+    for cx = minX, maxX do
+        local rowBase = (cx & COORD_MASK) << 31
+        for cy = minY, maxY do
+            local bucket = buckets[rowBase | (cy & COORD_MASK)]
+            if bucket and bucket.n > 0 then
+                local bn = bucket.n
+                for i = 1, bn do
+                    local id = bucket[i]
+                    local pi = pSparse[id & 0xFFFFFF]
+                    if pi and pDense[pi] == id then
+                        local dx = px[pi] - x
+                        local dy = py[pi] - y
+                        local dSq = dx * dx + dy * dy
+                        if dSq <= bestDistSq and (not filterFn or filterFn(id)) then
+                            bestDistSq = dSq
+                            bestId = id
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if bestId then
+        return bestId, bestDistSq
+    end
+    return nil, nil
+end
+
 return SpatialHash

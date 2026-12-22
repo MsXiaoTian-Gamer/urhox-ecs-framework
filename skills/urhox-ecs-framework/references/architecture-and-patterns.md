@@ -73,7 +73,13 @@ end
 events:clear()
 ```
 
-## 5. 2D 与 3D 桥接策略
+## 5. 零 GC 定时器与自动索敌（v1.3.0）
+
+- **定时器 / 冷却 / DOT**：使用 `ECS.Timers`（SoA 并行数组：`entityId` / `tag` / `remaining` / `interval` / `repeats`），绑定 `timers:bindWorld(world)` 后自动拒绝/剔除已销毁实体，触发事件直接写入 `ECS.Events`（零闭包分配）。
+- **精确圆查询 & 自动索敌**：`SpatialHash:queryCircleExact(x, y, r, posStore, outIds)` 内置 `dx*dx + dy*dy <= r*r` 与分代校验；`SpatialHash:queryNearest(x, y, maxR, posStore, filterFn)` 可直接用于割草自动索敌、塔防选目标与 RTS 仇恨搜索。
+- **层级与商店工具**：`World.layerMatch(layerA, maskA, layerB, maskB)` 位运算过滤碰撞层；`World:hasAll(e, s1, s2, s3, s4)` 多组件校验；`World:getStoreCount(name)` O(1) 计数；`World:clearStore(name)` 原地清空单个组件存储而不销毁实体。
+
+## 6. 2D 与 3D 桥接策略
 
 - **2D 高密度（割草 / 弹幕 / 肉鸽）**：`Bridge2D` 采用 NanoVG 模式，ECS 直接驱动绘制，无需 UrhoX Node 池；仅对少量复杂骨骼动画角色（如主角、Boss）绑定独立 Node。
 - **3D 动作 / 塔防 / 群集**：`Bridge3D` 维护 `prefabKey -> freeNodes[]` 对象池，绑定 `world:onDestroy` 自动归还节点到池中，并在 `render_sync` 中批量更新位置与朝向。

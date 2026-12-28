@@ -31,8 +31,8 @@
 ## 第 2 步：用 `SpatialHash` + `Timers` 消除 O(N²) 与闭包 GC
 
 1. 找到所有双层嵌套碰撞循环（如子弹 × 敌人、敌人 × 敌人推挤、塔防找最近目标）：
-   - 在 `collision` 阶段开头调用 `grid:clear()` 并插入目标（大 Boss 用 `grid:insertCircle`）。
-   - 用 `grid:queryRadius(x, y, r, hits, selfId)` + 窄相 `(rA + rB)^2` 替换变半径/大 Boss 碰撞循环；点中心 AOE/拾取用 `grid:queryCircleExact`；自动索敌用 `grid:queryNearest(..., selfId)`，复用模块级 `scratchHits = {}`。
+   - 在 `collision` 阶段开头调用 `grid:clear()` 并插入目标（普通单位用 `insert` 并记录最大点目标半径 `maxPointTargetR`，大 Boss 用 `grid:insertCircle`）。
+   - 用 `grid:queryRadius(bx, by, bulletR + maxPointTargetR, hits, selfId)` + 窄相 `(bulletR + col.r[ci])^2` 替换圆-圆碰撞循环（仅当网格内**全部**目标均用 `insertCircle` 插入时，宽相才可只传 `bulletR`）；点中心 AOE/拾取用 `grid:queryCircleExact`；自动索敌用 `grid:queryNearest(..., selfId)`，复用模块级 `scratchHits = {}`。
 2. 找到所有每帧/每次技能创建的倒计时表或匿名回调闭包（如灼烧 DOT、技能 CD、刷怪定时器）：
    - 迁移到 `ECS.Timers`（刷新类 Buff 用 `timers:upsert`），到期事件写入 `ECS.Events` 并在系统里集中消费。
 

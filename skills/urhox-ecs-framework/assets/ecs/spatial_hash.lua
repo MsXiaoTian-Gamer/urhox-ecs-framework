@@ -162,6 +162,9 @@ function SpatialHash:stats()
     return active, cached, maxBucket
 end
 --- Query all candidate entity IDs within the AABB covering (x, y, radius).
+--- Broad-phase invariant: when targets are inserted by center point (`insert`), pass
+--- `radius = selfRadius + maxPointTargetRadius` so cross-cell overlapping circles are never missed;
+--- passing only `selfRadius` is valid only when every target in the grid was inserted via `insertCircle`.
 --- Writes results into caller-provided `outIds` table starting at index 1 (zero GC).
 --- Automatically deduplicates multi-cell entities when `insertAABB`/`insertCircle` was used.
 --- Optional `excludeId` skips a specific entity (e.g. self during boids/separation).
@@ -231,8 +234,8 @@ end
 --- Exact center-point circle query with broad-phase grid lookup + squared-distance narrow-phase filter.
 --- Checks distance from entity center `(pos.x, pos.y)` to `(x, y)` <= `radius` (does NOT add the
 --- target entity's own radius; ideal for AOE/pickup/aura checks against point entities).
---- For variable-radius or large Boss circle-vs-circle collisions inserted with `insertCircle()`,
---- use `queryRadius()` followed by narrow-phase `(dx*dx + dy*dy) <= (rA + rB)^2`.
+--- For circle-vs-circle collisions, use `queryRadius(x, y, selfR + maxPointTargetR, outIds)` (or
+--- `selfR` if all targets were inserted with `insertCircle`) followed by narrow-phase `(rA + rB)^2`.
 --- Generation-checked against `posStore` (`posStore.dense[pi] == id`).
 --- Automatically deduplicates multi-cell entities and optionally skips `excludeId`.
 --- Writes matching live entity IDs into caller-provided `outIds` starting at index 1 (zero GC).

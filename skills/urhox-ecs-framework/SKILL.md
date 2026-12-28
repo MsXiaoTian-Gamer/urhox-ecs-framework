@@ -106,10 +106,10 @@ end, 10)
 ### Step 3: Spatial Hash, Timers & Collision Layers
 
 1. Use `ECS.SpatialHash.new(cellSize)` (`cellSize` ≈ `2x..4x` average entity diameter). Call `grid:clear()` once per collision tick.
-2. Use `grid:insert(e, x, y)` for normal point-sized units, and `grid:insertCircle(e, x, y, r)` / `grid:insertAABB(...)` for large bosses or obstacles larger than `cellSize` (zero-GC stamp deduplication activates automatically).
+2. Insert targets: use `grid:insert(e, x, y)` for point-inserted units (keep track of their max collision radius `maxPointTargetR`), and `grid:insertCircle(e, x, y, targetR)` / `grid:insertAABB(...)` for large bosses or obstacles larger than `cellSize` (zero-GC stamp deduplication activates automatically).
 3. Query with reusable scratch tables and optional self-exclusion:
-   - Broad-phase (and variable-radius / large Boss circle-vs-circle hits): `grid:queryRadius(x, y, radius, hits, selfId)` followed by narrow-phase `(dx*dx + dy*dy) <= (rA + rB)^2`
-   - Exact center-point circle filter (AOE/pickups against point entities; does NOT add target radius): `grid:queryCircleExact(x, y, radius, pos, hits, selfId)`
+   - Broad-phase circle-vs-circle hits: when targets use point `insert()` (or in a mixed grid of point units + `insertCircle` bosses), query with **`bulletR + maxPointTargetR`**: `grid:queryRadius(bx, by, bulletR + maxPointTargetR, hits, selfId)`, then narrow-phase check `(dx*dx + dy*dy) <= (bulletR + col.r[ci])^2`. (Passing only `bulletR` is valid ONLY when every target in the grid was inserted via `insertCircle(e, x, y, targetR)`.)
+   - Exact center-point circle filter (AOE/pickups checking entity center `<= radius`, without adding target radius): `grid:queryCircleExact(x, y, radius, pos, hits, selfId)`
    - Auto-aim / tower targeting: `grid:queryNearest(x, y, maxRadius, pos, filterFn, selfId)`
    - Bitwise layers: `ECS.World.layerMatch(layerA, maskA, layerB, maskB)`
 4. Use `ECS.Timers.new({ maxTimers = 2048 })` with `timers:bindWorld(world)` for weapon cooldowns, DOTs, and wave spawns:

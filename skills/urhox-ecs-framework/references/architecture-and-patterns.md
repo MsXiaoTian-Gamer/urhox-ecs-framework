@@ -65,11 +65,13 @@ end
 
 ## 4. 空间哈希：点实体、跨格大实体（Boss/障碍物）与查询选型
 
-- **普通小实体（直径 ≤ `cellSize`）**：用 `grid:insert(e, x, y)`，单格写入极速零开销。
-- **大实体（Boss、爆炸圈、大型建筑，半径 > `cellSize/2`）**：用 `grid:insertCircle(e, x, y, radius)` 或 `grid:insertAABB(e, minX, minY, maxX, maxY)`，实体写入覆盖的全部格子；查询时 `SpatialHash` 会自动启用基于递增整型 `queryStamp` 的零 GC 去重（同一实体不会在同一查询中重复返回），纯点插入帧则完全不走去重分支。
-- **按碰撞语义选择正确的查询方法（均支持可选 `excludeId` 零闭包排除自身）**：
-  - **变半径 / 大 Boss 圆-圆碰撞（关键！）**：先用宽相 **`grid:queryRadius(bx, by, bulletR, hits, selfId)`** 取出覆盖格子的全部去重候选（因为大 Boss 已通过 `insertCircle` 铺满自身半径覆盖的格子），再在窄相按双方半径之和做精确判定：`(dx*dx + dy*dy) <= (bulletR + col.r[ci])^2`。**切勿**直接用 `queryCircleExact(bx, by, bulletR, ...)` 测大 Boss——该函数只判断实体中心点距离，不计 Boss 自身半径，会漏检边缘命中！
-  - **中心点精确圆查询（AOE 技能 / 经验球吸铁石 / 光环）**：用 **`grid:queryCircleExact(x, y, r, pos, hits, selfId)`** 过滤「实体中心点到 `(x, y)` 距离 ≤ `r`」的活实体（若对象有不可忽略的自身半径，可传入 `r + maxTargetR` 并在外层按 `col.r` 二次过滤）。
+- **普通小实体（直径 ≤ `cellSize`）**：用 `grid:insert(e, x, y)` 按中心点写入单格，记录该类点插入目标的最大碰撞半径 `maxPointTargetR`。
+- **大实体（Boss、爆炸圈、大型建筑，半径 > `cellSize/2`）**：用 `grid:insertCircle(e, x, y, targetR)` 或 `grid:insertAABB(e, minX, minY, maxX, maxY)` 写入其半径覆盖的全部格子；查询时 `SpatialHash` 会自动启用基于递增整型 `queryStamp` 的零 GC 去重（同一实体不会在同一查询中重复返回），纯点插入帧则完全不走去重分支。
+- **按碰撞语义选择正确的宽相查询半径（关键几何不变量，均支持可选 `excludeId` 零闭包排除自身）**：
+  - **点插入目标（`insert`）或「点插入小怪 + `insertCircle` 大 Boss」混合网格**：宽相查询半径**必须**为 **`bulletR + maxPointTargetR`**，即调用 **`grid:queryRadius(bx, by, bulletR + maxPointTargetR, hits, selfId)`**。原因：点插入目标只存在于中心点所在单格，若不加 `maxPointTargetR`，当目标中心在相邻网格但碰撞圆已与子弹相交时会漏检；而 `insertCircle` 大 Boss 已覆盖自身半径所在格子，也会自动进入候选集并去重。
+  - **全部目标均用 `insertCircle(e, x, y, targetR)` 插入的网格**：所有目标都已覆盖自身半径所跨格子，宽相查询只需传 `grid:queryRadius(bx, by, bulletR, hits, selfId)` 即可保证相交必共享至少一个格子。
+  - **窄相精确判定**：以上两种情形取出候选后，统一用 `(dx*dx + dy*dy) <= (bulletR + col.r[ci])^2` 判定圆-圆相交。**切勿**直接用 `queryCircleExact(bx, by, bulletR, ...)` 测变半径目标——该函数只判断实体中心点距离，不计目标自身半径，会漏检边缘命中！
+  - **中心点精确圆查询（AOE 技能 / 经验球吸铁石 / 光环）**：用 **`grid:queryCircleExact(x, y, r, pos, hits, selfId)`** 过滤「实体中心点到 `(x, y)` 距离 ≤ `r`」的活实体（若目标有不可忽略的自身半径，可先扩大宽相半径为 `r + maxPointTargetR` 再按 `col.r` 二次过滤）。
   - **自动索敌 / 塔防最近目标**：用 **`grid:queryNearest(x, y, maxR, pos, filterFn, selfId)`**。
 
 ## 5. 零 GC 定时器、帧事件与 `SoundPlayer` 音频联动

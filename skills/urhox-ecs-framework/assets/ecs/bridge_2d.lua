@@ -290,7 +290,7 @@ end
 
 --- NanoVG single-path batch circle helper for high-density uniform entities (bullets, XP orbs, enemies).
 --- Issues ONE nvgBeginPath / nvgFill call for the entire tag store instead of N draw calls (5x-15x faster).
---- Optional `viewBounds` `{ minX, minY, maxX, maxY }` skips offscreen entities (zero GC when reused).
+--- Optional `viewBounds` `{ minX = 0, minY = 0, maxX = width, maxY = height }` skips offscreen entities (zero GC when reused).
 --- Optional `prevPosStoreName` interpolates positions using `world:getAlpha()`.
 --- IMPORTANT: Must be called inside UrhoX's `SubscribeToEvent(vg, "NanoVGRender", ...)` handler,
 --- wrapped between `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`.
@@ -352,7 +352,7 @@ end
 
 --- NanoVG single-path batch rectangle helper (projectiles, tiles, blocks, particles).
 --- Issues ONE nvgBeginPath / nvgFill call for all visible entities in `tagStoreName`.
---- Optional `viewBounds` `{ minX, minY, maxX, maxY }` skips offscreen entities.
+--- Optional `viewBounds` `{ minX = 0, minY = 0, maxX = width, maxY = height }` skips offscreen entities.
 --- Optional `prevPosStoreName` interpolates positions using `world:getAlpha()`.
 --- Returns the number of rectangles emitted.
 function Bridge2D:drawNanoVGRectBatch(vg, world, tagStoreName, posStoreName, halfW, halfH, cachedColor, viewBounds, prevPosStoreName)
@@ -414,7 +414,7 @@ end
 
 --- NanoVG 2-pass batch health-bar renderer for high-density 2D units.
 --- Draws all visible unit health bars in TWO paths total (background track pass + HP fill pass).
---- `opts`: `{ width, height, offsetY, bgColor, fillColor, showFull? }` (reuse one module-level table for zero GC).
+--- `opts`: `{ width = 28, height = 4, offsetY = -18, bgColor = bg, fillColor = fg, showFull = false }` (reuse one module-level table for zero GC).
 --- Returns the number of health bars drawn.
 function Bridge2D:drawNanoVGHealthBars(vg, world, tagStoreName, posStoreName, hpStoreName, opts, viewBounds, prevPosStoreName)
     local tags = world:getStore(tagStoreName)

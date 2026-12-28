@@ -8,9 +8,13 @@
 ---   snap.playerIdx = idMap[playerId]
 ---   local jsonStr = cjson.encode(snap)  -- UrhoX built-in global cjson
 ---
----   local ok, decoded = pcall(cjson.decode, jsonStr)
----   local logicalToId = ECS.Snapshot.import(world, decoded)
----   playerId = logicalToId[decoded.playerIdx]
+---   local okDecode, decoded = pcall(cjson.decode, jsonStr)
+---   if okDecode and type(decoded) == "table" then
+---       local okImport, logicalToId = pcall(ECS.Snapshot.import, world, decoded)
+---       if okImport then
+---           playerId = logicalToId[decoded.playerIdx]
+---       end
+---   end
 
 local Snapshot = {}
 

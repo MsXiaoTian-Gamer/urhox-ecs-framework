@@ -110,7 +110,7 @@ events:clear()
   - `drawNanoVGCircleBatch`（圆弹幕/经验球/敌人）
   - `drawNanoVGRectBatch`（方块弹幕/地块/粒子）
   - `drawNanoVGHealthBars`（2 次绘制完成全场掉血单位血条）
-  - 全部支持传入复用的 `viewBounds = { minX, minY, maxX, maxY }` 做视口裁剪，跳过屏幕外实体。
+  - 全部支持传入复用的命名字段表 `viewBounds = { minX = 0, minY = 0, maxX = width, maxY = height }` 做视口裁剪，跳过屏幕外实体。
 - **3D 异构单位（50~500 个）**：`Bridge3D:registerPrefab()` 维护 `LOCAL` 节点池，自动复用 `Quaternion` 支持 3 轴欧拉角（`pitch`, `yaw`, `roll`）与缩放。
 - **3D 同模群集（500~3,000+ 个）**：`Bridge3D:registerInstancedGroup(key, staticModelGroup)`，利用 UrhoX 的 `StaticModelGroup` 硬件实例化，每个实体只需一个空变换 `LOCAL` 节点，DrawCall 骤降至个位数。
 

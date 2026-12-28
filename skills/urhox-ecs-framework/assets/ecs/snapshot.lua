@@ -116,21 +116,50 @@ function Snapshot.export(world, opts)
     return snapshot, idToLogical
 end
 
+local math_huge = math.huge
+local math_floor = math.floor
+
+local function isFiniteNumber(n)
+    return type(n) == "number" and n == n and n ~= math_huge and n ~= -math_huge
+end
+
 local function isNonNegInt(n)
-    return type(n) == "number" and n >= 0 and n == math.floor(n)
+    return isFiniteNumber(n) and n >= 0 and n == math_floor(n)
 end
 
 local function isValidLogicalId(n, entityCount)
-    return type(n) == "number" and n >= 1 and n <= entityCount and n == math.floor(n)
+    return isFiniteNumber(n) and n >= 1 and n <= entityCount and n == math_floor(n)
+end
+
+local function isDenseArray(t)
+    local n = #t
+    local count = 0
+    for k in pairs(t) do
+        count = count + 1
+        if type(k) ~= "number" or k < 1 or k > n or k ~= math_floor(k) then
+            return false
+        end
+    end
+    return count == n
 end
 
 --- Pre-flight validation of a decoded snapshot BEFORE mutating `world`.
---- Guarantees a corrupted snapshot never clears or partially mutates the active run.
+--- Validates version, capacity, dense entity indices, and finite numeric values in every SoA column
+--- (plus default values) so a corrupted snapshot never clears or partially mutates the active run.
 --- Returns `true, nil` if valid, or `false, errMsg` if malformed.
 function Snapshot.validate(world, snapshot, opts)
     opts = opts or {}
     if type(snapshot) ~= "table" or snapshot.version ~= Snapshot.FORMAT_VERSION then
         return false, "ECS Snapshot.import: unsupported or invalid snapshot version"
+    end
+
+    local defaultMissing = (opts.defaultMissingSoAValue ~= nil) and opts.defaultMissingSoAValue or 0.0
+    if not isFiniteNumber(defaultMissing) then
+        return false, "ECS Snapshot.import: opts.defaultMissingSoAValue must be a finite number"
+    end
+    local allDefaults = opts.soaDefaults
+    if allDefaults ~= nil and type(allDefaults) ~= "table" then
+        return false, "ECS Snapshot.import: opts.soaDefaults must be a table"
     end
 
     local entityCount = snapshot.entityCount
@@ -147,8 +176,8 @@ function Snapshot.validate(world, snapshot, opts)
 
     local soaEntries = snapshot.soa
     if soaEntries ~= nil then
-        if type(soaEntries) ~= "table" then
-            return false, "ECS Snapshot.import: snapshot.soa must be a table"
+        if type(soaEntries) ~= "table" or not isDenseArray(soaEntries) then
+            return false, "ECS Snapshot.import: snapshot.soa must be a dense array"
         end
         for s = 1, #soaEntries do
             local entry = soaEntries[s]
@@ -159,33 +188,62 @@ function Snapshot.validate(world, snapshot, opts)
             if not store and opts.strict then
                 return false, "ECS Snapshot.import: unregistered SoA store '" .. entry.name .. "'"
             end
-            if type(entry.entities) ~= "table" or type(entry.values) ~= "table" then
-                return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' missing entities/values tables"
+            if type(entry.entities) ~= "table" or not isDenseArray(entry.entities) or type(entry.values) ~= "table" then
+                return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' missing valid entities/values tables"
             end
-            local expectedCols = store and store.fieldCount or 0
+            local entities = entry.entities
+            local rowCount = #entities
+            for i = 1, rowCount do
+                if not isValidLogicalId(entities[i], entityCount) then
+                    return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' has out-of-range logical entity index"
+                end
+            end
+
+            local storeDefaults = allDefaults and allDefaults[entry.name] or nil
+            if storeDefaults ~= nil and type(storeDefaults) ~= "table" then
+                return false, "ECS Snapshot.import: opts.soaDefaults['" .. entry.name .. "'] must be a table"
+            end
+            if store and storeDefaults then
+                for f = 1, store.fieldCount do
+                    local dv = storeDefaults[store.fields[f]]
+                    if dv ~= nil and not isFiniteNumber(dv) then
+                        return false, "ECS Snapshot.import: non-numeric default for '" .. entry.name .. "." .. store.fields[f] .. "'"
+                    end
+                end
+            end
+
             if entry.fields ~= nil then
-                if type(entry.fields) ~= "table" then
-                    return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' fields must be a table"
+                if type(entry.fields) ~= "table" or not isDenseArray(entry.fields) then
+                    return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' fields must be a dense array"
                 end
                 for f = 1, #entry.fields do
-                    if type(entry.fields[f]) ~= "string" then
+                    local fname = entry.fields[f]
+                    if type(fname) ~= "string" then
                         return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' has non-string field name"
                     end
-                    if type(entry.values[f]) ~= "table" then
-                        return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' column " .. tostring(f) .. " must be a table"
+                    local col = entry.values[f]
+                    if type(col) ~= "table" then
+                        return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' column '" .. fname .. "' must be a table"
+                    end
+                    for i = 1, rowCount do
+                        if not isFiniteNumber(col[i]) then
+                            return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "." .. fname .. "' has non-numeric or missing value at row " .. tostring(i)
+                        end
                     end
                 end
             elseif store then
-                for f = 1, expectedCols do
-                    if entry.values[f] ~= nil and type(entry.values[f]) ~= "table" then
-                        return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' column " .. tostring(f) .. " must be a table"
+                for f = 1, store.fieldCount do
+                    local col = entry.values[f]
+                    if col ~= nil then
+                        if type(col) ~= "table" then
+                            return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' column " .. tostring(f) .. " must be a table"
+                        end
+                        for i = 1, rowCount do
+                            if not isFiniteNumber(col[i]) then
+                                return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' column " .. tostring(f) .. " has non-numeric or missing value at row " .. tostring(i)
+                            end
+                        end
                     end
-                end
-            end
-            local entities = entry.entities
-            for i = 1, #entities do
-                if not isValidLogicalId(entities[i], entityCount) then
-                    return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' has out-of-range logical entity index"
                 end
             end
         end
@@ -193,8 +251,8 @@ function Snapshot.validate(world, snapshot, opts)
 
     local storeEntries = snapshot.stores
     if storeEntries ~= nil then
-        if type(storeEntries) ~= "table" then
-            return false, "ECS Snapshot.import: snapshot.stores must be a table"
+        if type(storeEntries) ~= "table" or not isDenseArray(storeEntries) then
+            return false, "ECS Snapshot.import: snapshot.stores must be a dense array"
         end
         for s = 1, #storeEntries do
             local entry = storeEntries[s]
@@ -205,13 +263,17 @@ function Snapshot.validate(world, snapshot, opts)
             if not store and opts.strict then
                 return false, "ECS Snapshot.import: unregistered SparseSet store '" .. entry.name .. "'"
             end
-            if type(entry.entities) ~= "table" or type(entry.data) ~= "table" then
-                return false, "ECS Snapshot.import: store entry '" .. entry.name .. "' missing entities/data tables"
+            if type(entry.entities) ~= "table" or not isDenseArray(entry.entities) or type(entry.data) ~= "table" then
+                return false, "ECS Snapshot.import: store entry '" .. entry.name .. "' missing valid entities/data tables"
             end
             local entities = entry.entities
+            local dataArr = entry.data
             for i = 1, #entities do
                 if not isValidLogicalId(entities[i], entityCount) then
                     return false, "ECS Snapshot.import: store entry '" .. entry.name .. "' has out-of-range logical entity index"
+                end
+                if dataArr[i] == nil then
+                    return false, "ECS Snapshot.import: store entry '" .. entry.name .. "' has nil data at row " .. tostring(i)
                 end
             end
         end

@@ -106,6 +106,8 @@ function state.loadRun(jsonStr, bridge)
     end
     if snap.wave ~= nil then
         if type(snap.wave) ~= "number"
+            or snap.wave ~= snap.wave
+            or snap.wave == math.huge
             or snap.wave ~= math.floor(snap.wave)
             or snap.wave < 1 then
             return false

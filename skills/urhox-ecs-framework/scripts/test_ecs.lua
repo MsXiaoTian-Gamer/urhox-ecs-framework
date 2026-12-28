@@ -616,6 +616,43 @@ do
     local okStrict = pcall(ECS.Snapshot.import, w2, strictSnap, { strict = true })
     check(not okStrict and w2:getAliveCount() == preCount and w2:isAlive(prePlayerId), "strict mode failure must NOT clear live world")
 
+    -- Verify non-numeric SoA values (string, NaN, inf, nil hole) are rejected BEFORE clearing live world
+    local stringPosSnap = {
+        version = ECS.Snapshot.FORMAT_VERSION,
+        entityCount = 1,
+        soa = {
+            { name = "pos", fields = { "x", "y" }, entities = { 1 }, values = { { "corrupt_x" }, { 20 } } },
+        },
+        stores = {},
+    }
+    local okStrPos = pcall(ECS.Snapshot.import, w2, stringPosSnap)
+    check(not okStrPos and w2:getAliveCount() == preCount and w2:isAlive(prePlayerId), "string SoA value must fail BEFORE clearing live world")
+
+    local nanPosSnap = {
+        version = ECS.Snapshot.FORMAT_VERSION,
+        entityCount = 1,
+        soa = {
+            { name = "pos", fields = { "x", "y" }, entities = { 1 }, values = { { 0.0 / 0.0 }, { 20 } } },
+        },
+        stores = {},
+    }
+    local okNanPos = pcall(ECS.Snapshot.import, w2, nanPosSnap)
+    check(not okNanPos and w2:getAliveCount() == preCount and w2:isAlive(prePlayerId), "NaN SoA value must fail BEFORE clearing live world")
+
+    local holePosSnap = {
+        version = ECS.Snapshot.FORMAT_VERSION,
+        entityCount = 2,
+        soa = {
+            { name = "pos", fields = { "x", "y" }, entities = { 1, 2 }, values = { { 10 }, { 20, 30 } } },
+        },
+        stores = {},
+    }
+    local okHolePos = pcall(ECS.Snapshot.import, w2, holePosSnap)
+    check(not okHolePos and w2:getAliveCount() == preCount and w2:isAlive(prePlayerId), "missing SoA cell must fail BEFORE clearing live world")
+
+    local okBadDef = pcall(ECS.Snapshot.import, w2, snap, { defaultMissingSoAValue = "bad" })
+    check(not okBadDef and w2:getAliveCount() == preCount and w2:isAlive(prePlayerId), "non-numeric defaultMissingSoAValue must fail BEFORE clearing live world")
+
     -- Real JSON string round-trip test:
     -- Inside UrhoX runtime, uses the real global `cjson` directly;
     -- in standalone Lua 5.4 CLI without cjson, falls back to a real JSON string encoder/parser.

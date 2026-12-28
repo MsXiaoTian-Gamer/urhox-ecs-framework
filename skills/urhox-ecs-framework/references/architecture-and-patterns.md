@@ -121,5 +121,5 @@ events:clear()
 肉鸽局中续玩、塔防波次存档、模拟经营存档使用 `ECS.Snapshot`：
 - **原则**：只导出纯数值/纯表 Store（如 `pos`、`hp`、`tag_enemy`），**绝不导出** `Node` 句柄、空间哈希或临时池。
 - **UrhoX `cjson` 兼容**：所有实体自动重排为连续逻辑下标 `1..N`，输出全为 1-based 紧凑 JSON 数组，彻底规避 RapidJSON 大数字键 `%g` 精度丢失与空洞对象化问题。
-- **版本字段容错**：导入时按 `fields` 字段名映射列，即使后续版本给 `pos` 新增了 `rot` 字段或调换列顺序，旧存档仍能正确读取。
+- **版本字段容错**：导入时按 `fields` 字段名映射列；旧存档缺少的新增 SoA 字段会自动填充 `opts.soaDefaults[storeName][fieldName]`（未指定时默认 `0.0`），确保数值数组不出现 `nil` 空洞，不会在渲染同步（如 `SetRotation2D` / `SetScale`）时传入 `nil`。
 - **读档重建视觉**：调用 `Snapshot.decodeJSON` 得到 `logicalToId` 恢复 `playerId` 等特殊引用后，遍历存活实体重新调用 `bridge:acquireNode(...)` 绑定渲染节点即可。

@@ -234,10 +234,16 @@ function Bridge3D:releaseAll()
     return released
 end
 
---- Batch-sync SoA 3D transforms (`x`, `y`, `z`, optional `pitch`/`yaw`/`roll`, optional `sx`/`sy`/`sz`)
---- into UrhoX 3D Nodes. Reuses `scratchRot` Quaternion userdata to avoid per-entity C++ userdata GC.
+--- Batch-sync SoA 3D transforms into UrhoX 3D Nodes (respects World's 8-field SoA limit).
+--- Single-store layouts (<= 8 fields per SoA store), e.g.:
+---   * `{ "x", "y", "z", "pitch", "yaw", "roll", "sx" }` (3-axis rotation + uniform scale, 7 fields)
+---   * `{ "x", "y", "z", "yaw", "sx", "sy", "sz" }` (yaw + non-uniform 3-axis scale, 7 fields)
+--- Full 9-component layout (3-axis rotation + non-uniform 3-axis scale): split across two SoA stores,
+--- e.g. `pos = { "x", "y", "z", "pitch", "yaw", "roll" }` and `scale = { "sx", "sy", "sz" }`, and pass
+--- `scaleStoreName = "scale"` as the 4th argument.
+--- Reuses `scratchRot` Quaternion userdata to avoid per-entity C++ userdata GC.
 --- Optional `prevPosStoreName` enables fixed-timestep interpolation via `world:getAlpha()`.
-function Bridge3D:syncTransforms(world, posStoreName, prevPosStoreName)
+function Bridge3D:syncTransforms(world, posStoreName, prevPosStoreName, scaleStoreName)
     local pos = world:getSoA(posStoreName or "pos")
     if not pos then
         return
@@ -246,7 +252,7 @@ function Bridge3D:syncTransforms(world, posStoreName, prevPosStoreName)
     local px, py, pz = pos.x, pos.y, pos.z
     local pitch, yaw, roll = pos.pitch, pos.yaw, pos.roll
     local hasRot = (pitch ~= nil) or (yaw ~= nil) or (roll ~= nil)
-    local sx, sy, sz = pos.sx, pos.sy, pos.sz
+    local inlineSx, inlineSy, inlineSz = pos.sx, pos.sy, pos.sz
     local boundNodes = self.boundNodes
     local boundIds = self.boundIds
     local v = self.scratchPos
@@ -262,22 +268,29 @@ function Bridge3D:syncTransforms(world, posStoreName, prevPosStoreName)
     local alpha = prev and world:getAlpha() or 1.0
     local invAlpha = 1.0 - alpha
 
+    local scStore = scaleStoreName and world:getSoA(scaleStoreName) or nil
+    local scSparse = scStore and scStore.sparse or nil
+    local scDense = scStore and scStore.dense or nil
+    local scX = scStore and scStore.sx or nil
+    local scY = scStore and scStore.sy or nil
+    local scZ = scStore and scStore.sz or nil
+
     for i = 1, pos.count do
         local id = ids[i]
         local slot = id & INDEX_MASK
         local node = boundNodes[slot]
         if node and boundIds[slot] == id then
             if v then
-                local x = px[i]
-                local y = py[i]
-                local z = pz and pz[i] or 0.0
+                local x = px[i] or 0.0
+                local y = py[i] or 0.0
+                local z = (pz and pz[i]) or 0.0
                 if prev then
                     local ppi = prevSparse[slot]
                     if ppi and prevDense[ppi] == id then
-                        x = prevX[ppi] * invAlpha + x * alpha
-                        y = prevY[ppi] * invAlpha + y * alpha
+                        x = (prevX[ppi] or x) * invAlpha + x * alpha
+                        y = (prevY[ppi] or y) * invAlpha + y * alpha
                         if prevZ then
-                            z = prevZ[ppi] * invAlpha + z * alpha
+                            z = (prevZ[ppi] or z) * invAlpha + z * alpha
                         end
                     end
                 end
@@ -288,18 +301,33 @@ function Bridge3D:syncTransforms(world, posStoreName, prevPosStoreName)
             end
             if hasRot and q and q.FromEulerAngles then
                 q:FromEulerAngles(
-                    pitch and pitch[i] or 0.0,
-                    yaw and yaw[i] or 0.0,
-                    roll and roll[i] or 0.0
+                    (pitch and pitch[i]) or 0.0,
+                    (yaw and yaw[i]) or 0.0,
+                    (roll and roll[i]) or 0.0
                 )
                 node:SetRotation(q)
             end
-            if sx and s and node.SetScale then
-                local vx = sx[i]
-                s.x = vx
-                s.y = sy and sy[i] or vx
-                s.z = sz and sz[i] or vx
-                node:SetScale(s)
+            if s and node.SetScale then
+                if scStore and scX then
+                    local sci = scSparse[slot]
+                    if sci and scDense[sci] == id then
+                        local vx = scX[sci]
+                        if vx ~= nil then
+                            s.x = vx
+                            s.y = (scY and scY[sci] ~= nil) and scY[sci] or vx
+                            s.z = (scZ and scZ[sci] ~= nil) and scZ[sci] or vx
+                            node:SetScale(s)
+                        end
+                    end
+                elseif inlineSx then
+                    local vx = inlineSx[i]
+                    if vx ~= nil then
+                        s.x = vx
+                        s.y = (inlineSy and inlineSy[i] ~= nil) and inlineSy[i] or vx
+                        s.z = (inlineSz and inlineSz[i] ~= nil) and inlineSz[i] or vx
+                        node:SetScale(s)
+                    end
+                end
             end
         end
     end

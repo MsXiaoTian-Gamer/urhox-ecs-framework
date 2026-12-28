@@ -477,11 +477,12 @@ do
     nvgBeginPath, nvgCircle, nvgRect, nvgFillColor, nvgFill = origBegin, origCircle, origRect, origFillColor, origFill
 end
 
--- 16. Bridge3D StaticModelGroup instancing, 3-axis Euler rotation & interpolation
+-- 16. Bridge3D StaticModelGroup instancing, 3-axis Euler rotation, separate scale store & interpolation
 do
     local w = ECS.World.new({ maxEntities = 16, fixedDt = 1.0 / 60.0 })
     w:registerSoA("prev_pos", { "x", "y", "z" })
-    w:registerSoA("pos", { "x", "y", "z", "pitch", "yaw", "roll" })
+    w:registerSoA("pos", { "x", "y", "z", "pitch", "yaw", "roll" }) -- 6 fields (<= 8 SoA limit)
+    w:registerSoA("scale", { "sx", "sy", "sz" })                    -- 3 fields (separate store for non-uniform scale)
     w:step(1.0 / 120.0) -- alpha = 0.5
 
     local added, removed = 0, 0
@@ -490,19 +491,21 @@ do
         RemoveInstanceNode = function() removed = removed + 1 end,
     }
     local b3 = ECS.Bridge3D.new({})
-    -- Inject scratch objects since tests run outside UrhoX C++ runtime
+    -- Inject scratch objects since tests may run outside UrhoX C++ runtime
     b3.scratchPos = { x = 0, y = 0, z = 0 }
+    b3.scratchScale = { x = 1, y = 1, z = 1 }
     b3.scratchRot = {
         p = 0, y = 0, r = 0,
         FromEulerAngles = function(self, p, y, r) self.p, self.y, self.r = p, y, r end,
     }
     b3:registerInstancedGroup("minion", mockGroup, function()
         return {
-            x = 0, y = 0, z = 0, p = 0, yaw = 0, r = 0,
+            x = 0, y = 0, z = 0, p = 0, yaw = 0, r = 0, sx = 1, sy = 1, sz = 1,
             SetDeepEnabled = function() end,
             ResetDeepEnabled = function() end,
             SetPosition = function(self, v) self.x, self.y, self.z = v.x, v.y, v.z end,
             SetRotation = function(self, q) self.p, self.yaw, self.r = q.p, q.y, q.r end,
+            SetScale = function(self, s) self.sx, self.sy, self.sz = s.x, s.y, s.z end,
         }
     end)
     b3:bindWorld(w)
@@ -510,18 +513,20 @@ do
     local m = w:spawn()
     w:setSoA("prev_pos", m, 0, 10, 20)
     w:setSoA("pos", m, 10, 20, 30, 15, 45, 5)
+    w:setSoA("scale", m, 2, 3, 4)
     local node = b3:acquireNode(m, "minion")
     check(added == 1 and node ~= nil, "registerInstancedGroup must call AddInstanceNode on acquire")
 
-    b3:syncTransforms(w, "pos", "prev_pos")
+    b3:syncTransforms(w, "pos", "prev_pos", "scale")
     check(node.x > 4.9 and node.x < 5.1 and node.y > 14.9 and node.y < 15.1 and node.z > 24.9 and node.z < 25.1, "Bridge3D interpolation")
     check(node.p == 15 and node.yaw == 45 and node.r == 5, "Bridge3D 3-axis Euler rotation")
+    check(node.sx == 2 and node.sy == 3 and node.sz == 4, "Bridge3D separate scaleStoreName non-uniform scale")
 
     w:destroy(m)
     check(removed == 1, "Bridge3D instanced release must call RemoveInstanceNode")
 end
 
--- 17. Snapshot export/import, ID remapping & schema evolution resilience
+-- 17. Snapshot export/import, ID remapping, non-nil defaults on added SoA columns & Bridge2D safety
 do
     local w1 = ECS.World.new({ maxEntities = 32 })
     w1:registerSoA("pos", { "x", "y" })
@@ -543,7 +548,7 @@ do
     check(snap.entityCount == 2 and savedPlayerIdx ~= nil, "snapshot export entityCount & idMap")
     check(#snap.stores == 1 and snap.stores[1].name == "tag_player", "snapshot store filtering excludes transient stores")
 
-    -- Import into a new world where `pos` has an extra field & reordered columns
+    -- Import into a new world where `pos` has an extra `rot` field & reordered columns
     local w2 = ECS.World.new({ maxEntities = 32 })
     w2:registerSoA("pos", { "y", "x", "rot" })
     w2:registerSoA("hp", { "cur", "max" })
@@ -555,7 +560,33 @@ do
     check(w2:has("tag_player", restoredPlayer), "restored player tag")
     local pi = w2:getSoAIndex("pos", restoredPlayer)
     local pos2 = w2:getSoA("pos")
-    check(pos2.x[pi] == 10 and pos2.y[pi] == 20, "snapshot field-name mapping survived column reorder & addition")
+    check(pos2.x[pi] == 10 and pos2.y[pi] == 20 and pos2.rot[pi] == 0.0, "snapshot column reorder & default 0.0 fill for added rot field")
+
+    -- Verify Bridge2D:syncSprites receives numeric rotation (never nil) after old-save migration
+    local receivedRot = nil
+    local b2 = ECS.Bridge2D.new({ mode = "static_sprite2d" })
+    b2:registerPrefab("p", function()
+        return {
+            SetDeepEnabled = function() end,
+            ResetDeepEnabled = function() end,
+            SetPosition = function() end,
+            SetPosition2D = function() end,
+            SetRotation2D = function(_, r)
+                assert(type(r) == "number", "SetRotation2D must receive number, not nil")
+                receivedRot = r
+            end,
+        }
+    end)
+    b2:bindWorld(w2)
+    b2:acquireNode(restoredPlayer, "p")
+    b2:syncSprites(w2, "pos", 0)
+    check(receivedRot == 0.0, "Bridge2D syncSprites passed numeric default rotation")
+
+    -- Verify explicit opts.soaDefaults override
+    local logicalToIdDef = ECS.Snapshot.import(w2, snap, { soaDefaults = { pos = { rot = 1.5 } } })
+    local rpDef = logicalToIdDef[savedPlayerIdx]
+    local piDef = w2:getSoAIndex("pos", rpDef)
+    check(w2:getSoA("pos").rot[piDef] == 1.5, "snapshot opts.soaDefaults applies custom default")
 
     -- JSON wrapper test with mock cjson
     local mockJson = {

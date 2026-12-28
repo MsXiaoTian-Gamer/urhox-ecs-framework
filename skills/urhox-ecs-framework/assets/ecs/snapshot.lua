@@ -118,9 +118,11 @@ end
 
 --- Import a previously exported snapshot table into `world`.
 --- Clears existing entities by default (`opts.append = true` keeps existing entities).
+--- Newly added SoA fields missing from an older snapshot are filled with `opts.soaDefaults[storeName][fieldName]`
+--- or `opts.defaultMissingSoAValue` (defaults to `0.0`) so numeric SoA arrays never contain `nil` holes.
 --- @param world table ECS.World instance
 --- @param snapshot table Decoded snapshot table
---- @param opts table|nil { append?: boolean, strict?: boolean }
+--- @param opts table|nil { append?: boolean, strict?: boolean, soaDefaults?: table, defaultMissingSoAValue?: any }
 --- @return table logicalToId (1..N logical index -> new packedEntityId)
 function Snapshot.import(world, snapshot, opts)
     opts = opts or {}
@@ -137,6 +139,9 @@ function Snapshot.import(world, snapshot, opts)
     for i = 1, entityCount do
         logicalToId[i] = world:spawn()
     end
+
+    local defaultMissing = (opts.defaultMissingSoAValue ~= nil) and opts.defaultMissingSoAValue or 0.0
+    local allDefaults = opts.soaDefaults
 
     local soaEntries = snapshot.soa
     if type(soaEntries) == "table" then
@@ -169,29 +174,38 @@ function Snapshot.import(world, snapshot, opts)
                     end
                 end
 
-                local v1 = colByIndex[1]
-                local v2 = colByIndex[2]
-                local v3 = colByIndex[3]
-                local v4 = colByIndex[4]
-                local v5 = colByIndex[5]
-                local v6 = colByIndex[6]
-                local v7 = colByIndex[7]
-                local v8 = colByIndex[8]
+                -- Precompute per-column defaults for newly added SoA fields missing from old snapshots.
+                local storeDefaults = allDefaults and allDefaults[entry.name] or nil
+                local defByIndex = {}
+                for f = 1, fc do
+                    local fname = store.fields[f]
+                    if storeDefaults and storeDefaults[fname] ~= nil then
+                        defByIndex[f] = storeDefaults[fname]
+                    else
+                        defByIndex[f] = defaultMissing
+                    end
+                end
+
+                local v1, d1 = colByIndex[1], defByIndex[1]
+                local v2, d2 = colByIndex[2], defByIndex[2]
+                local v3, d3 = colByIndex[3], defByIndex[3]
+                local v4, d4 = colByIndex[4], defByIndex[4]
+                local v5, d5 = colByIndex[5], defByIndex[5]
+                local v6, d6 = colByIndex[6], defByIndex[6]
+                local v7, d7 = colByIndex[7], defByIndex[7]
+                local v8, d8 = colByIndex[8], defByIndex[8]
                 for i = 1, #entities do
                     local eid = logicalToId[entities[i]]
                     if eid then
-                        world:setSoA(
-                            entry.name,
-                            eid,
-                            v1 and v1[i] or nil,
-                            v2 and v2[i] or nil,
-                            v3 and v3[i] or nil,
-                            v4 and v4[i] or nil,
-                            v5 and v5[i] or nil,
-                            v6 and v6[i] or nil,
-                            v7 and v7[i] or nil,
-                            v8 and v8[i] or nil
-                        )
+                        local a1 = v1 and v1[i]; if a1 == nil then a1 = d1 end
+                        local a2 = v2 and v2[i]; if a2 == nil then a2 = d2 end
+                        local a3 = v3 and v3[i]; if a3 == nil then a3 = d3 end
+                        local a4 = v4 and v4[i]; if a4 == nil then a4 = d4 end
+                        local a5 = v5 and v5[i]; if a5 == nil then a5 = d5 end
+                        local a6 = v6 and v6[i]; if a6 == nil then a6 = d6 end
+                        local a7 = v7 and v7[i]; if a7 == nil then a7 = d7 end
+                        local a8 = v8 and v8[i]; if a8 == nil then a8 = d8 end
+                        world:setSoA(entry.name, eid, a1, a2, a3, a4, a5, a6, a7, a8)
                     end
                 end
             end

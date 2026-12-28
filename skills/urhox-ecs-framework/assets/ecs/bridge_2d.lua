@@ -232,7 +232,10 @@ function Bridge2D:syncSprites(world, posStoreName, zLayer, prevPosStoreName)
                     node:SetPosition2D(px[i], py[i])
                 end
                 if rot and node.SetRotation2D then
-                    node:SetRotation2D(rot[i])
+                    local r = rot[i]
+                    if r ~= nil then
+                        node:SetRotation2D(r)
+                    end
                 end
             end
         end
@@ -265,7 +268,10 @@ function Bridge2D:syncSprites(world, posStoreName, zLayer, prevPosStoreName)
                 node:SetPosition2D(x, y)
             end
             if rot and node.SetRotation2D then
-                node:SetRotation2D(rot[i])
+                local r = rot[i]
+                if r ~= nil then
+                    node:SetRotation2D(r)
+                end
             end
         end
     end

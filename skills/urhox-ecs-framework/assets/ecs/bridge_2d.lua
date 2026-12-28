@@ -202,7 +202,8 @@ function Bridge2D:releaseAll()
 end
 
 --- Sync SoA `pos` (`x`, `y`, optional `rot`) into bound UrhoX 2D Nodes.
-function Bridge2D:syncSprites(world, posStoreName, zLayer)
+--- Optional `prevPosStoreName` enables fixed-timestep interpolation using `world:getAlpha()` for 90/120Hz displays.
+function Bridge2D:syncSprites(world, posStoreName, zLayer, prevPosStoreName)
     local pos = world:getSoA(posStoreName or "pos")
     if not pos then
         return
@@ -215,18 +216,53 @@ function Bridge2D:syncSprites(world, posStoreName, zLayer)
     local v = self.scratchVec3
     local z = zLayer or 0.0
 
+    local prev = prevPosStoreName and world:getSoA(prevPosStoreName) or nil
+    if not prev then
+        for i = 1, pos.count do
+            local id = ids[i]
+            local slot = id & INDEX_MASK
+            local node = boundNodes[slot]
+            if node and boundIds[slot] == id then
+                if v then
+                    v.x = px[i]
+                    v.y = py[i]
+                    v.z = z
+                    node:SetPosition(v)
+                elseif node.SetPosition2D then
+                    node:SetPosition2D(px[i], py[i])
+                end
+                if rot and node.SetRotation2D then
+                    node:SetRotation2D(rot[i])
+                end
+            end
+        end
+        return
+    end
+
+    local alpha = world:getAlpha()
+    local invAlpha = 1.0 - alpha
+    local prevSparse = prev.sparse
+    local prevDense = prev.dense
+    local prevX, prevY = prev.x, prev.y
+
     for i = 1, pos.count do
         local id = ids[i]
         local slot = id & INDEX_MASK
         local node = boundNodes[slot]
         if node and boundIds[slot] == id then
+            local x, y = px[i], py[i]
+            local ppi = prevSparse[slot]
+            if ppi and prevDense[ppi] == id then
+                x = prevX[ppi] * invAlpha + x * alpha
+                y = prevY[ppi] * invAlpha + y * alpha
+            end
             if v then
-                v.x = px[i]
-                v.y = py[i]
+                v.x = x
+                v.y = y
                 v.z = z
                 node:SetPosition(v)
             elseif node.SetPosition2D then
-                node:SetPosition2D(px[i], py[i])
+                node:SetPosition2D(x, y)
             end
             if rot and node.SetRotation2D then
                 node:SetRotation2D(rot[i])
@@ -254,27 +290,239 @@ end
 
 --- NanoVG single-path batch circle helper for high-density uniform entities (bullets, XP orbs, enemies).
 --- Issues ONE nvgBeginPath / nvgFill call for the entire tag store instead of N draw calls (5x-15x faster).
+--- Optional `viewBounds` `{ minX, minY, maxX, maxY }` skips offscreen entities (zero GC when reused).
+--- Optional `prevPosStoreName` interpolates positions using `world:getAlpha()`.
 --- IMPORTANT: Must be called inside UrhoX's `SubscribeToEvent(vg, "NanoVGRender", ...)` handler,
 --- wrapped between `nvgBeginFrame(vg, width, height, dpr)` and `nvgEndFrame(vg)`.
-function Bridge2D:drawNanoVGCircleBatch(vg, world, tagStoreName, posStoreName, radius, cachedColor)
+--- Returns the number of circles emitted.
+function Bridge2D:drawNanoVGCircleBatch(vg, world, tagStoreName, posStoreName, radius, cachedColor, viewBounds, prevPosStoreName)
     local tags = world:getStore(tagStoreName)
     local pos = world:getSoA(posStoreName or "pos")
     if not tags or not pos or tags.count == 0 then
-        return
+        return 0
     end
     local ids = tags.dense
     local pSparse = pos.sparse
+    local pDense = pos.dense
     local px, py = pos.x, pos.y
 
+    local prev = prevPosStoreName and world:getSoA(prevPosStoreName) or nil
+    local prevSparse = prev and prev.sparse or nil
+    local prevDense = prev and prev.dense or nil
+    local prevX = prev and prev.x or nil
+    local prevY = prev and prev.y or nil
+    local alpha = prev and world:getAlpha() or 1.0
+    local invAlpha = 1.0 - alpha
+
+    local minX, minY, maxX, maxY
+    if viewBounds then
+        minX = viewBounds.minX - radius
+        minY = viewBounds.minY - radius
+        maxX = viewBounds.maxX + radius
+        maxY = viewBounds.maxY + radius
+    end
+
+    local drawn = 0
     nvgBeginPath(vg)
     for i = 1, tags.count do
-        local pi = pSparse[ids[i] & INDEX_MASK]
-        if pi then
-            nvgCircle(vg, px[pi], py[pi], radius)
+        local id = ids[i]
+        local slot = id & INDEX_MASK
+        local pi = pSparse[slot]
+        if pi and pDense[pi] == id then
+            local x, y = px[pi], py[pi]
+            if prev then
+                local ppi = prevSparse[slot]
+                if ppi and prevDense[ppi] == id then
+                    x = prevX[ppi] * invAlpha + x * alpha
+                    y = prevY[ppi] * invAlpha + y * alpha
+                end
+            end
+            if not viewBounds or (x >= minX and x <= maxX and y >= minY and y <= maxY) then
+                nvgCircle(vg, x, y, radius)
+                drawn = drawn + 1
+            end
         end
     end
-    nvgFillColor(vg, cachedColor)
-    nvgFill(vg)
+    if drawn > 0 then
+        nvgFillColor(vg, cachedColor)
+        nvgFill(vg)
+    end
+    return drawn
+end
+
+--- NanoVG single-path batch rectangle helper (projectiles, tiles, blocks, particles).
+--- Issues ONE nvgBeginPath / nvgFill call for all visible entities in `tagStoreName`.
+--- Optional `viewBounds` `{ minX, minY, maxX, maxY }` skips offscreen entities.
+--- Optional `prevPosStoreName` interpolates positions using `world:getAlpha()`.
+--- Returns the number of rectangles emitted.
+function Bridge2D:drawNanoVGRectBatch(vg, world, tagStoreName, posStoreName, halfW, halfH, cachedColor, viewBounds, prevPosStoreName)
+    local tags = world:getStore(tagStoreName)
+    local pos = world:getSoA(posStoreName or "pos")
+    if not tags or not pos or tags.count == 0 then
+        return 0
+    end
+    local ids = tags.dense
+    local pSparse = pos.sparse
+    local pDense = pos.dense
+    local px, py = pos.x, pos.y
+    local fullW = halfW * 2.0
+    local fullH = halfH * 2.0
+
+    local prev = prevPosStoreName and world:getSoA(prevPosStoreName) or nil
+    local prevSparse = prev and prev.sparse or nil
+    local prevDense = prev and prev.dense or nil
+    local prevX = prev and prev.x or nil
+    local prevY = prev and prev.y or nil
+    local alpha = prev and world:getAlpha() or 1.0
+    local invAlpha = 1.0 - alpha
+
+    local minX, minY, maxX, maxY
+    if viewBounds then
+        minX = viewBounds.minX - halfW
+        minY = viewBounds.minY - halfH
+        maxX = viewBounds.maxX + halfW
+        maxY = viewBounds.maxY + halfH
+    end
+
+    local drawn = 0
+    nvgBeginPath(vg)
+    for i = 1, tags.count do
+        local id = ids[i]
+        local slot = id & INDEX_MASK
+        local pi = pSparse[slot]
+        if pi and pDense[pi] == id then
+            local x, y = px[pi], py[pi]
+            if prev then
+                local ppi = prevSparse[slot]
+                if ppi and prevDense[ppi] == id then
+                    x = prevX[ppi] * invAlpha + x * alpha
+                    y = prevY[ppi] * invAlpha + y * alpha
+                end
+            end
+            if not viewBounds or (x >= minX and x <= maxX and y >= minY and y <= maxY) then
+                nvgRect(vg, x - halfW, y - halfH, fullW, fullH)
+                drawn = drawn + 1
+            end
+        end
+    end
+    if drawn > 0 then
+        nvgFillColor(vg, cachedColor)
+        nvgFill(vg)
+    end
+    return drawn
+end
+
+--- NanoVG 2-pass batch health-bar renderer for high-density 2D units.
+--- Draws all visible unit health bars in TWO paths total (background track pass + HP fill pass).
+--- `opts`: `{ width, height, offsetY, bgColor, fillColor, showFull? }` (reuse one module-level table for zero GC).
+--- Returns the number of health bars drawn.
+function Bridge2D:drawNanoVGHealthBars(vg, world, tagStoreName, posStoreName, hpStoreName, opts, viewBounds, prevPosStoreName)
+    local tags = world:getStore(tagStoreName)
+    local pos = world:getSoA(posStoreName or "pos")
+    local hp = world:getSoA(hpStoreName or "hp")
+    if not tags or not pos or not hp or tags.count == 0 then
+        return 0
+    end
+
+    local width = opts.width or 28.0
+    local height = opts.height or 4.0
+    local halfW = width * 0.5
+    local offsetY = opts.offsetY or -18.0
+    local showFull = opts.showFull == true
+    local bgColor = opts.bgColor
+    local fillColor = opts.fillColor
+
+    local ids = tags.dense
+    local pSparse, pDense = pos.sparse, pos.dense
+    local px, py = pos.x, pos.y
+    local hSparse, hDense = hp.sparse, hp.dense
+    local curHp, maxHp = hp.cur, hp.max
+
+    local prev = prevPosStoreName and world:getSoA(prevPosStoreName) or nil
+    local prevSparse = prev and prev.sparse or nil
+    local prevDense = prev and prev.dense or nil
+    local prevX = prev and prev.x or nil
+    local prevY = prev and prev.y or nil
+    local alpha = prev and world:getAlpha() or 1.0
+    local invAlpha = 1.0 - alpha
+
+    local minX, minY, maxX, maxY
+    if viewBounds then
+        minX = viewBounds.minX - halfW
+        minY = viewBounds.minY - height
+        maxX = viewBounds.maxX + halfW
+        maxY = viewBounds.maxY + height
+    end
+
+    -- Pass 1: Background tracks
+    local drawn = 0
+    nvgBeginPath(vg)
+    for i = 1, tags.count do
+        local id = ids[i]
+        local slot = id & INDEX_MASK
+        local pi = pSparse[slot]
+        local hi = hSparse[slot]
+        if pi and hi and pDense[pi] == id and hDense[hi] == id then
+            local m = maxHp[hi]
+            local c = curHp[hi]
+            if m and m > 0.0 and c and c > 0.0 and (showFull or c < m) then
+                local x, y = px[pi], py[pi]
+                if prev then
+                    local ppi = prevSparse[slot]
+                    if ppi and prevDense[ppi] == id then
+                        x = prevX[ppi] * invAlpha + x * alpha
+                        y = prevY[ppi] * invAlpha + y * alpha
+                    end
+                end
+                local by = y + offsetY
+                if not viewBounds or (x >= minX and x <= maxX and by >= minY and by <= maxY) then
+                    nvgRect(vg, x - halfW, by, width, height)
+                    drawn = drawn + 1
+                end
+            end
+        end
+    end
+    if drawn == 0 then
+        return 0
+    end
+    if bgColor then
+        nvgFillColor(vg, bgColor)
+        nvgFill(vg)
+    end
+
+    -- Pass 2: Foreground fills
+    nvgBeginPath(vg)
+    for i = 1, tags.count do
+        local id = ids[i]
+        local slot = id & INDEX_MASK
+        local pi = pSparse[slot]
+        local hi = hSparse[slot]
+        if pi and hi and pDense[pi] == id and hDense[hi] == id then
+            local m = maxHp[hi]
+            local c = curHp[hi]
+            if m and m > 0.0 and c and c > 0.0 and (showFull or c < m) then
+                local x, y = px[pi], py[pi]
+                if prev then
+                    local ppi = prevSparse[slot]
+                    if ppi and prevDense[ppi] == id then
+                        x = prevX[ppi] * invAlpha + x * alpha
+                        y = prevY[ppi] * invAlpha + y * alpha
+                    end
+                end
+                local by = y + offsetY
+                if not viewBounds or (x >= minX and x <= maxX and by >= minY and by <= maxY) then
+                    local ratio = c / m
+                    if ratio > 1.0 then ratio = 1.0 end
+                    nvgRect(vg, x - halfW, by, width * ratio, height)
+                end
+            end
+        end
+    end
+    if fillColor then
+        nvgFillColor(vg, fillColor)
+        nvgFill(vg)
+    end
+    return drawn
 end
 
 return Bridge2D

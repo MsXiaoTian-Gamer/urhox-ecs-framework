@@ -1,5 +1,7 @@
---- UrhoX 3D LOCAL Node Pool Bridge
---- Pools LOCAL UrhoX 3D Nodes + StaticModels and syncs SoA transforms while reusing Quaternion userdata.
+--- UrhoX 3D LOCAL Node Pool & StaticModelGroup GPU-Instancing Bridge
+--- Pools LOCAL UrhoX 3D Nodes (individual StaticModel prefabs or StaticModelGroup GPU instances)
+--- and syncs SoA transforms (with optional fixed-timestep interpolation & 3-axis Euler rotation)
+--- while reusing Quaternion userdata.
 
 local Bridge3D = {}
 Bridge3D.__index = Bridge3D
@@ -44,10 +46,11 @@ function Bridge3D:_init(opts)
     self.scene = opts.scene
     self.world = opts.world or nil
     self.factories = opts.factories or {}
-    self.pools = {}         -- prefabKey -> { n = count, [1..n] = node }
-    self.boundNodes = {}    -- entityIndex -> node
-    self.boundIds = {}      -- entityIndex -> packed entityId (stale-reference guard)
-    self.boundKeys = {}     -- entityIndex -> prefabKey
+    self.instancedGroups = {} -- prefabKey -> StaticModelGroup component (GPU instancing)
+    self.pools = {}           -- prefabKey -> { n = count, [1..n] = node }
+    self.boundNodes = {}      -- entityIndex -> node
+    self.boundIds = {}        -- entityIndex -> packed entityId (stale-reference guard)
+    self.boundKeys = {}       -- entityIndex -> prefabKey
     -- Vector3 is a Lua native value type in UrhoX; Quaternion is tolua userdata and MUST be reused.
     self.scratchPos = Vector3 and Vector3(0, 0, 0) or nil
     self.scratchRot = Quaternion and Quaternion(0, 0, 0) or nil
@@ -74,6 +77,31 @@ end
 ---   end
 function Bridge3D:registerPrefab(prefabKey, factoryFn)
     self.factories[prefabKey] = factoryFn
+    self.instancedGroups[prefabKey] = nil
+    if not self.pools[prefabKey] then
+        self.pools[prefabKey] = { n = 0 }
+    end
+end
+
+--- Register a UrhoX `StaticModelGroup` for GPU-instanced 3D swarms (500..3,000+ identical meshes).
+--- Each instance only allocates an empty transform-only `LOCAL` Node and attaches via `AddInstanceNode`.
+--- Example:
+---   local groupNode = scene:CreateChild("MinionGroup", LOCAL)
+---   local group = groupNode:CreateComponent("StaticModelGroup", LOCAL)
+---   group:SetModel(cache:GetResource("Model", "Models/Box.mdl"))
+---   group:SetMaterial(cache:GetResource("Material", "Materials/Stone.xml"))
+---   bridge3d:registerInstancedGroup("minion", group)
+--- @param prefabKey string
+--- @param staticModelGroup table UrhoX StaticModelGroup component (supports AddInstanceNode/RemoveInstanceNode)
+--- @param nodeFactoryFn function|nil Optional factory(scene) -> empty LOCAL node (defaults to scene:CreateChild("", LOCAL))
+function Bridge3D:registerInstancedGroup(prefabKey, staticModelGroup, nodeFactoryFn)
+    if not staticModelGroup then
+        error("Bridge3D:registerInstancedGroup requires a StaticModelGroup component")
+    end
+    self.instancedGroups[prefabKey] = staticModelGroup
+    self.factories[prefabKey] = nodeFactoryFn or function(scene)
+        return scene:CreateChild("", LOCAL)
+    end
     if not self.pools[prefabKey] then
         self.pools[prefabKey] = { n = 0 }
     end
@@ -137,6 +165,10 @@ function Bridge3D:acquireNode(entityId, prefabKey, world)
     end
 
     setNodeTreeEnabled(node, true)
+    local group = self.instancedGroups[prefabKey]
+    if group and group.AddInstanceNode then
+        group:AddInstanceNode(node)
+    end
     self.boundNodes[idx] = node
     self.boundIds[idx] = entityId
     self.boundKeys[idx] = prefabKey
@@ -158,6 +190,10 @@ function Bridge3D:release(entityId)
     self.boundIds[idx] = nil
     self.boundKeys[idx] = nil
 
+    local group = self.instancedGroups[key]
+    if group and group.RemoveInstanceNode then
+        group:RemoveInstanceNode(node)
+    end
     setNodeTreeEnabled(node, false)
     local pool = self.pools[key]
     if not pool then
@@ -173,6 +209,7 @@ function Bridge3D:releaseAll()
     local boundNodes = self.boundNodes
     local boundIds = self.boundIds
     local boundKeys = self.boundKeys
+    local instancedGroups = self.instancedGroups
     local released = 0
 
     for idx, node in pairs(boundNodes) do
@@ -180,6 +217,10 @@ function Bridge3D:releaseAll()
         boundNodes[idx] = nil
         boundIds[idx] = nil
         boundKeys[idx] = nil
+        local group = instancedGroups[key]
+        if group and group.RemoveInstanceNode then
+            group:RemoveInstanceNode(node)
+        end
         setNodeTreeEnabled(node, false)
         local pool = self.pools[key]
         if not pool then
@@ -193,16 +234,18 @@ function Bridge3D:releaseAll()
     return released
 end
 
---- Batch-sync SoA 3D transforms (`x`, `y`, `z`, optional `yaw`, optional `sx`/`sy`/`sz`) into UrhoX 3D Nodes.
---- Reuses `scratchRot` Quaternion userdata to avoid per-entity C++ userdata GC.
-function Bridge3D:syncTransforms(world, posStoreName)
+--- Batch-sync SoA 3D transforms (`x`, `y`, `z`, optional `pitch`/`yaw`/`roll`, optional `sx`/`sy`/`sz`)
+--- into UrhoX 3D Nodes. Reuses `scratchRot` Quaternion userdata to avoid per-entity C++ userdata GC.
+--- Optional `prevPosStoreName` enables fixed-timestep interpolation via `world:getAlpha()`.
+function Bridge3D:syncTransforms(world, posStoreName, prevPosStoreName)
     local pos = world:getSoA(posStoreName or "pos")
     if not pos then
         return
     end
     local ids = pos.dense
     local px, py, pz = pos.x, pos.y, pos.z
-    local yaw = pos.yaw
+    local pitch, yaw, roll = pos.pitch, pos.yaw, pos.roll
+    local hasRot = (pitch ~= nil) or (yaw ~= nil) or (roll ~= nil)
     local sx, sy, sz = pos.sx, pos.sy, pos.sz
     local boundNodes = self.boundNodes
     local boundIds = self.boundIds
@@ -210,19 +253,45 @@ function Bridge3D:syncTransforms(world, posStoreName)
     local q = self.scratchRot
     local s = self.scratchScale
 
+    local prev = prevPosStoreName and world:getSoA(prevPosStoreName) or nil
+    local prevSparse = prev and prev.sparse or nil
+    local prevDense = prev and prev.dense or nil
+    local prevX = prev and prev.x or nil
+    local prevY = prev and prev.y or nil
+    local prevZ = prev and prev.z or nil
+    local alpha = prev and world:getAlpha() or 1.0
+    local invAlpha = 1.0 - alpha
+
     for i = 1, pos.count do
         local id = ids[i]
         local slot = id & INDEX_MASK
         local node = boundNodes[slot]
         if node and boundIds[slot] == id then
             if v then
-                v.x = px[i]
-                v.y = py[i]
-                v.z = pz and pz[i] or 0.0
+                local x = px[i]
+                local y = py[i]
+                local z = pz and pz[i] or 0.0
+                if prev then
+                    local ppi = prevSparse[slot]
+                    if ppi and prevDense[ppi] == id then
+                        x = prevX[ppi] * invAlpha + x * alpha
+                        y = prevY[ppi] * invAlpha + y * alpha
+                        if prevZ then
+                            z = prevZ[ppi] * invAlpha + z * alpha
+                        end
+                    end
+                end
+                v.x = x
+                v.y = y
+                v.z = z
                 node:SetPosition(v)
             end
-            if yaw and q and q.FromEulerAngles then
-                q:FromEulerAngles(0.0, yaw[i], 0.0)
+            if hasRot and q and q.FromEulerAngles then
+                q:FromEulerAngles(
+                    pitch and pitch[i] or 0.0,
+                    yaw and yaw[i] or 0.0,
+                    roll and roll[i] or 0.0
+                )
                 node:SetRotation(q)
             end
             if sx and s and node.SetScale then

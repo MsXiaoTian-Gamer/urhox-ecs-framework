@@ -1,26 +1,34 @@
-# 【开源 Skill 分享】UrhoX (Lua 5.4) 高性能 ECS 框架 v1.2.0，解决割草/弹幕游戏掉帧与 GC 卡顿！
+# 【开源 Skill 分享】UrhoX (Lua 5.4) 高性能 ECS 框架 v1.5.0：全场景零 GC、GPU 实例化与存档快照！
 
-在用 **TapTap 制造（UrhoX 引擎 + Lua 5.4）** 做割草、弹幕、肉鸽或大群同屏玩法时，AI 默认生成的面向对象（OOP）写法经常会在实体超过几百个后出现明显掉帧：
+在用 **TapTap 制造（UrhoX 引擎 + Lua 5.4）** 做割草、弹幕、肉鸽、塔防或 3D 群集玩法时，AI 默认生成的面向对象（OOP）写法经常会在同屏实体超过几百个后出现明显掉帧：
 
 - 每个实体一个嵌套 Table，热循环里反复做哈希查找
 - 每帧创建临时表、闭包、`Quaternion()` / `Color()` / `nvgRGBA()` 或字符串拼接 `x .. "," .. y`，引发 Lua GC 尖刺卡顿
 - 子弹/敌人直接 `scene:CreateChild()`（且默认是 `REPLICATED` 模式），或循环里逐实体调用 `nvgBeginPath / nvgRGBA / nvgFill`，开销爆炸
-- O(N^2) 两层循环做碰撞检测，同屏 500 个实体直接卡成 PPT
+- O(N²) 两层循环做碰撞检测，同屏 500 个实体直接卡成 PPT
 
-为了彻底解决这些问题，我整理并开源了一套 **UrhoX 高性能 ECS 框架 + AI Agent Skill（`urhox-ecs-framework` v1.2.0）**，已通过 TapTap 制造 SkillHub 审核上线，既能让 AI 自动按数据导向（Data-Oriented）规范写代码，也内置了一套零依赖、可直接 `require` 的 Lua 5.4 ECS 运行时库与自动化自检套件。
+为此我持续迭代并开源了 **UrhoX 高性能 ECS 框架 + AI Agent Skill（`urhox-ecs-framework` v1.5.0）**，既能让 AI 按数据导向（Data-Oriented）规范稳定写代码，也内置了一套零依赖、可直接 `require` 的 Lua 5.4 ECS 运行时库与 18 组自动化自检套件。
 
-## v1.2.0 核心亮点
+## v1.5.0 核心升级亮点（覆盖 v1.3 → v1.5 全量增强）
 
-1. **64 位整数分代 Entity ID + 全链路防悬空校验**：使用 Lua 5.4 原生位运算 `(gen << 24) | idx`，零 Table 分配；`setSoA / setComponent / has / getComponent / getSoAIndex / remove* / clearEntities / Bridge:acquireNode / Bridge:release` 全链路校验存活与分代，重开对局不串号、不串绑。
-2. **SoA + SparseSet 双存储**：高频数值（坐标/速度/血量，最多 8 字段）用紧凑数组（SoA）顺序遍历，低频状态用 SparseSet（`dense` / `data` / `sparse`）O(1) Swap-and-Pop。
-3. **Ping-Pong 双缓冲延迟销毁**：`onDestroy` 钩子触发父子链式销毁也不漏删、不污染队列；`World:step()` 自动在 `cleanup` 后执行 `flush()`，支持 `removeSystem()` 与渲染插值 `getAlpha()`。
-4. **64-bit 位打包零 GC 空间哈希（`SpatialHash`）**：覆盖 ±10 亿格零冲突、零字符串拼接，内置 `shrink()` 空桶回收与 `stats()` 占用诊断。
-5. **全新零 GC 帧内事件缓冲（`events.lua`）**：SoA 并行数组承载命中、飘字、音效和特效事件，告别闭包广播 GC。
-6. **UrhoX 专属 2D / 3D 渲染桥接（完全对齐 `.emmylua` 与引擎规范）**：
-   - `Bridge2D` 支持 **NanoVG 单路径合批（`drawNanoVGCircleBatch`）**（在 `NanoVGRender` 事件内以 `nvgBeginFrame`/`nvgEndFrame` 包围调用，500~5,000+ 实体零 Node 创建）与 **`StaticSprite2D` `LOCAL` 节点池**（挂载 `StaticSprite2D` 组件并设置 `Sprite2D` 资源）；
-   - `Bridge2D / Bridge3D` 均采用 `SetDeepEnabled(false)` / `ResetDeepEnabled()` 完整回收子树，内置 `bindWorld()` 自动回收、`releaseAll()` 一键清理与 `Quaternion` userdata 复用（3D 支持位置、yaw、scale）；
-   - 全部 6 个模块采用 `.new()` + `:_init()`，零 EmmyLua `undefined-field` 诊断警告。
-7. **自带自动化自检与性能基准**：内置 `test_ecs.lua`（7 组核心断言）与 `benchmark.lua`（5,000 实体 + 增删换手基准），并附带 2D 割草实机对比视频。
+1. **64 位整数分代 Entity ID + SoA/SparseSet 双存储**：
+   - `(gen << 24) | idx` 零表分配，全链路防悬空引用；
+   - 新增 **`World:setTimeScale()` / `setPaused()`**（暂停菜单、肉鸽三选一弹窗、命中顿帧与 2x 加速开箱即用）、**`smallestStore()`**（自动按最稀疏集合驱动多组件遍历）、**`setPhaseObserver()` / `stats()`**（一键对接 `urhox-libs/Profiler`）以及 **`World.layerMatch()`** 位运算碰撞层。
+2. **零 GC 2D 空间哈希（`SpatialHash`）全面进化**：
+   - 64-bit 位打包整数格键（±10 亿格零冲突、零字符串拼接）；
+   - 新增 **跨格大实体 `insertAABB()` / `insertCircle()`**（解决大 Boss/障碍物漏检，自动启用零 GC Stamp 去重）；
+   - 新增 **`queryCircleExact()` / `queryNearest()`** 自动索敌，并支持 `excludeId` 零闭包排除自身。
+3. **零 GC 定时器 & 帧事件缓冲（`Timers` + `Events`）**：
+   - `ECS.Timers` 用 SoA 并行数组管理技能冷却、Buff、DOT 与刷怪波次，支持 **`upsert()` 原地刷新不叠加**、**`getRemaining()` 读条查询**、`cancelByTag()`，绑定 `World` 自动剔除死实体；
+   - 到期事件直推 `ECS.Events`，配合 `urhox-libs/Audio/SoundPlayer` 轻松解决同屏爆音。
+4. **2D / 3D 渲染桥接全面升级（高刷屏插值 + GPU 实例化）**：
+   - **`Bridge2D`**：支持 NanoVG 单路径合批（`drawNanoVGCircleBatch`、`drawNanoVGRectBatch`、**2-Pass 全场血条合批 `drawNanoVGHealthBars`**），内置 **`viewBounds` 视口裁剪**与 `prev_pos` 90/120Hz 插值；明确与 `urhox-libs/UI` 通过 `nvgSetRenderOrder` 层级共存；
+   - **`Bridge3D`**：除 `LOCAL` 节点池外，新增 **`registerInstancedGroup()`（UrhoX `StaticModelGroup` GPU 实例化）**，500~3,000+ 同模 3D 群集大幅压低 DrawCall，并支持完整 3 轴欧拉角（`pitch`/`yaw`/`roll`）与插值同步。
+5. **全新纯数据存档快照模块（`ECS.Snapshot`）**：
+   - 专为 UrhoX 内置全局 `cjson`（RapidJSON）设计，1-based 紧凑数组避免大数字键 `%g` 精度丢失，自动重映射 Entity ID，且支持跨版本 SoA 字段增删/重排。
+6. **AI Skill 工程化升级**：
+   - `SKILL.md` 新增**场景决策矩阵**（防止小游戏过度设计）与 **`references/refactoring-oop-to-ecs.md` 旧项目渐进式重构剧本**；
+   - 配套 **18 组自动化断言（`test_ecs.lua`）**、5,000 实体基准脚本，以及 `package_skill.sh --hub` 一键导出纯净 SkillHub 上传目录。
 
 ## 获取与使用方式
 
@@ -32,4 +40,4 @@
   ```
 - **直接引入 ECS 运行时**：把 `skills/urhox-ecs-framework/assets/ecs/` 复制到项目 `scripts/ecs/` 目录即可 `require("ecs.init")` 开箱使用。
 
-欢迎大家在评论区反馈自己在 UrhoX 里遇到的性能瓶颈，或一起提 PR 完善 3D 物理与网络同步模块！
+欢迎大家在评论区反馈自己在 UrhoX 里遇到的性能瓶颈或新场景需求！

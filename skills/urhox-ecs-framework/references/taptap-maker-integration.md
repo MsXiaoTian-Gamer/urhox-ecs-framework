@@ -1,6 +1,6 @@
-# TapTap 制造（UrhoX）4 层架构融合指南
+# TapTap 制造（UrhoX）4 层架构融合与工程指南（v1.5.0）
 
-TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lua` -> `state.lua` -> `renderer.lua` -> `main.lua`。本指南说明如何将 UrhoX ECS 框架自然融入这 4 层，避免代码纠缠。
+TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lua` -> `state.lua` -> `renderer.lua` -> `main.lua`。本指南说明如何将 UrhoX ECS 框架与引擎 UI、音频、存档、Profiler 及离线测试自然融合。
 
 ## 目录建议
 
@@ -15,29 +15,35 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
     │   ├── spatial_hash.lua
     │   ├── events.lua
     │   ├── timers.lua
+    │   ├── snapshot.lua
     │   ├── bridge_2d.lua
     │   └── bridge_3d.lua
     ├── config.lua            # 纯数值配置（敌人属性、波次、技能参数、池大小）
-    ├── state.lua             # 持有 ECS World、SpatialHash 与全部逻辑 Systems
+    ├── state.lua             # 持有 ECS World、SpatialHash、Timers、Events 与全部逻辑 Systems
     ├── renderer.lua          # 持有 Bridge2D / Bridge3D，只读 ECS 数据并绘制/同步
     └── main.lua              # UrhoX 入口：绑定生命周期事件、驱动 fixedStep 与渲染
 ```
 
 ## 各层职责边界
 
-1. **`config.lua`**：不依赖任何引擎 API，只放静态平衡表（如 `ENEMY_ARCHETYPES`、`POOL_SIZES`、`FIXED_DT = 1 / 60`）。
+1. **`config.lua`**：不依赖任何引擎 API，只放静态平衡表（`ENEMY_ARCHETYPES`、`POOL_SIZES`、`FIXED_DT = 1 / 60`）。
 2. **`state.lua`**：
-   - 创建 `ECS.World.new({ maxEntities = config.MAX_ENTITIES })`。
-   - 注册 SoA 与 SparseSet 组件。
+   - 创建 `ECS.World.new({ maxEntities = config.MAX_ENTITIES })`、`SpatialHash`、`Timers`、`Events`。
+   - 注册 SoA（含可选 `prev_pos`）与 SparseSet 组件。
    - 注册 `input`、`fixed_update`、`collision`、`cleanup` 系统。
-   - 提供 `state.init()`、`state.spawnEnemy(...)`、`state.step(dt)`。
+   - 暴露 `state.init()`、`state.step(dt)`、`state.saveJSON()`、`state.loadJSON(str)`。
 3. **`renderer.lua`**：
-   - 初始化 `Bridge2D`（NanoVG / `StaticSprite2D` `LOCAL` 节点池，注意 `Sprite2D` 是 Resource，需挂载 `StaticSprite2D` 组件并调用 `:SetSprite(...)`）或 `Bridge3D`（`LOCAL` 节点池）。
-   - 注册 `bridge:bindWorld(world)`，确保实体销毁时自动且分代安全地归还视觉资源（场景重置时调用 `bridge:releaseAll()`）。
-   - 提供 `renderer.sync(world)` 与 `renderer.drawNanoVG(vg, world)`，严禁在渲染层修改游戏血量/状态。
+   - 初始化 `Bridge2D`（NanoVG / `StaticSprite2D` `LOCAL` 节点池）或 `Bridge3D`（`LOCAL` 节点池 / `StaticModelGroup` GPU 实例化）。
+   - 注册 `bridge:bindWorld(world)`，确保实体销毁时自动归还节点（重置时调 `bridge:releaseAll()`）。
+   - 提供 `renderer.sync(world)` 与 `renderer.drawNanoVG(vg, width, height)`，严禁在渲染层修改游戏血量/状态。
 4. **`main.lua`**：
    - 在 `Start()` 中设置 `collectgarbage("generational", 20, 100)`，初始化 `state` 和 `renderer`。
-   - 若使用 NanoVG 批绘制模式，必须在 `Start()` 中创建上下文，并**先定义处理函数再订阅** `NanoVGRender` 事件（字符串形式订阅只查全局函数且须先定义，直接传 `local` 函数引用更安全）：
+   - **NanoVG 与 `urhox-libs/UI` 层级共存规范（关键！）**：
+     UrhoX 中各 NanoVG 上下文按 render order 从小到大绘制：
+     - 自己 `nvgCreate(1)` 的上下文默认 `-1`（在 UI 下方）；
+     - `urhox-libs/UI`（HUD / Modal / Toast）固定在 **`999990`**；
+     - `VirtualControls / GameHUD`（虚拟摇杆/按钮）固定在 **`999999`**。
+     - 若游戏世界使用自定义 NanoVG 上下文（或拆分世界层 `0` + 飘字特效层 `100`），**必须在 `Start()`（或 `Update()`）中调用 `nvgSetRenderOrder(vg, 0)`，严禁在 `NanoVGRender` 回调内调用**（否则引擎报错 `Cannot modify render order during rendering callback` 并回退为 `-1`）：
      ```lua
      local vg = nil
 
@@ -48,27 +54,76 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
          local height = graphics:GetHeight() / dpr
 
          nvgBeginFrame(vg, width, height, dpr)
-         renderer.drawNanoVG(vg, state.world)
+         renderer.drawNanoVG(vg, width, height)
          nvgEndFrame(vg)
      end
 
-     -- 在 Start() 中：
+     -- 在 Start() 中（先创建、设层级，再订阅；游戏 UI 交给 urhox-libs/UI）：
      vg = nvgCreate(1)
+     nvgSetRenderOrder(vg, 0) -- 确保画在 urhox-libs/UI (999990) 下方
      SubscribeToEvent(vg, "NanoVGRender", HandleNanoVGRender)
      ```
-   - 在 `HandleUpdate(eventType, eventData)` 中通过 `local dt = eventData:GetFloat("TimeStep")` 读取帧间隔（切勿用 `eventData.TimeStep`），使用固定步长累加器驱动 `state.step(dt)`（仅同步 `StaticSprite2D` / 3D Node 变换；**不要**在此处直接调用 NanoVG 绘制）。
+   - 在 `HandleUpdate(eventType, eventData)` 中通过 `local dt = eventData:GetFloat("TimeStep")` 读取帧间隔（切勿用 `eventData.TimeStep`），驱动 `state.step(dt)`。
 
-## TapTap 制造构建与验收检查
+## 基于 UrhoX 内置 `cjson` 的存档接入
 
-1. 使用当前环境已配置的 TapTap Maker MCP 构建工具（如 `maker_build_current_directory`）或已安装的本地 CLI 触发构建与预览。如需手动安装或首次联网拉取 CLI 包，**必须先征得用户明确同意**，再由用户执行（不要使用 `npx -y` 静默下载并执行 npm 包）。
-2. 试玩后务必通过 TapTap 制造的预览/调试日志面板（或平台提供的日志工具，不要读取工作区以外的文件路径）检查运行时输出：
-   - 确认无 `nil value`、无组件越界、无 `CreateChild` 参数错误。
-   - 确认同屏实体达到设计上限时无明显掉帧或 GC 卡顿。
+UrhoX 已自动注册全局 `cjson`（无需 `require`）。结合 `ECS.Snapshot` 可轻松对接本地文件存档（`File`）或客户端云变量（`clientCloud`）：
+
+```lua
+-- 保存局中进度（仅存纯数据 Store，排除渲染句柄）
+function state.saveRun()
+    local snap, idMap = ECS.Snapshot.export(state.world, {
+        soa = { "pos", "vel", "hp" },
+        stores = { "tag_enemy", "tag_bullet" },
+    })
+    snap.playerIdx = idMap[state.playerId]
+    snap.wave = state.wave
+    return cjson.encode(snap)
+end
+
+-- 恢复局中进度（用 pcall 保护外部 JSON，读档后重建渲染节点）
+function state.loadRun(jsonStr, bridge)
+    local ok, snap = pcall(cjson.decode, jsonStr)
+    if not ok or type(snap) ~= "table" then return false end
+    bridge:releaseAll()
+    local logicalToId = ECS.Snapshot.import(state.world, snap)
+    state.playerId = logicalToId[snap.playerIdx]
+    state.wave = snap.wave or 1
+    -- 遍历存活实体为需要 2D/3D Node 的实体重新 acquireNode(...)
+    return true
+end
+```
+
+## 接入 `urhox-libs/Profiler` 实时性能监控
+
+开发阶段可将 `World:setPhaseObserver` 直接挂接到 UrhoX 自带的 `urhox-libs/Profiler`：
+
+```lua
+local ProfilerCore = require("urhox-libs.Profiler.Profiler")
+
+if DEBUG_MODE then
+    world:setPhaseObserver(
+        function(phase) ProfilerCore:beginScope("ECS." .. phase) end,
+        function(phase) ProfilerCore:endScope("ECS." .. phase) end
+    )
+end
+```
+
+发布版本传入 `world:setPhaseObserver(nil, nil)` 即恢复零开销。
+
+## 离线测试与 TapTap 制造构建验收
+
+1. **自动化自检**：
+   - 本机有 Lua 5.4 时直接执行 `lua5.4 scripts/test_ecs.lua` 与 `benchmark.lua`。
+   - 无本机 Lua 5.4 时，可在 UrhoX 离线脚本模式（`procedural-lua-headless`）的 `Start()` 中 `pcall(require, "ecs_test_entry")` 后调用 `engine:Exit()` 运行全部断言与基准。
+2. **构建与试玩检查**：
+   - 使用当前环境已配置的 TapTap Maker MCP 构建工具（如 `maker_build_current_directory`）或已安装的本地 CLI 触发构建与预览。如需手动安装或首次联网拉取 CLI 包，**必须先征得用户明确同意**（不要使用 `npx -y` 静默下载并执行 npm 包）。
+   - 试玩后务必通过 TapTap 制造的预览/调试日志面板检查运行时输出：确认无 `nil value`、无 `nvgSetRenderOrder` 报错、无组件越界、稳态无 GC 掉帧。
 
 ## 上传到 TapTap 制造 SkillHub 注意事项
 
-- SkillHub 发布页不直接导入 ZIP 或 GitHub 链接，而是读取云端工作区的 `/workspace/.agent/skills/<目录名>`。
-- 在项目的「文档 / Skill → Skill」面板上传文件时：
-  - 单个文件不超过 **500 KB**；
-  - 不上传 `.sh` 脚本或嵌套 `.zip`，直接上传 `.md` 与 `.lua` 源文件并拖入对应子目录；
-  - 发布前先点击「嗒啦啦帮填」验证云端目录确实包含 `SKILL.md` 与全部依赖文件。
+- SkillHub 发布页读取云端工作区的 `/workspace/.agent/skills/<目录名>`。
+- 本地可先运行 `bash skills/urhox-ecs-framework/scripts/package_skill.sh --hub` 生成纯净上传目录 `dist/skillhub/urhox-ecs-framework/`：
+  - 自动排除 `.sh`、`.zip`、`.DS_Store`；
+  - 自动校验所有文件均 **≤ 500 KB**；
+  - 将纯净目录内的 `.md` 与 `.lua` 文件拖入 TapTap 制造「文档 / Skill → Skill」对应子目录，发布前点击「嗒啦啦帮填」确认全部文件就位。

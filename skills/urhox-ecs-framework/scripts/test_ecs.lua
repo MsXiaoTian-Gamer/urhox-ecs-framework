@@ -249,7 +249,7 @@ do
 
     local e1 = w:spawn()
     local e2 = w:spawn()
-    check(timers:add(e1, 10, 0.5), "one-shot timer added")
+    check(timers:add(e1, 10, 1.0), "one-shot timer added")
     check(timers:add(e1, 20, 0.25, 0.25, 2), "repeating DOT timer added")
     check(timers:add(e2, 30, 0.1, 0.1, 0), "infinite timer added")
     check(timers:size() == 3, "3 active timers")
@@ -290,6 +290,284 @@ do
     check(not ECS.World.layerMatch(1, 4, 2, 4), "non-overlapping layerMatch should be false")
     check(w:clearStore("tag_bullet") == 1 and w:getStoreCount("tag_bullet") == 0, "clearStore empties store")
     check(w:isAlive(e) and w:has("pos", e), "clearStore must NOT destroy entity or other stores")
+end
+
+-- 11. World registerSoA field count & reserved field validation
+do
+    local w = ECS.World.new({ maxEntities = 16 })
+    local okZero = pcall(function() w:registerSoA("bad0", {}) end)
+    local okNine = pcall(function() w:registerSoA("bad9", { "a", "b", "c", "d", "e", "f", "g", "h", "i" }) end)
+    local okReserved = pcall(function() w:registerSoA("badRes", { "x", "dense" }) end)
+    check(not okZero, "registerSoA must reject 0 fields")
+    check(not okNine, "registerSoA must reject > 8 fields")
+    check(not okReserved, "registerSoA must reject reserved field name 'dense'")
+    local okEight = pcall(function() w:registerSoA("ok8", { "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8" }) end)
+    check(okEight, "registerSoA must allow 8 valid fields")
+end
+
+-- 12. World timeScale, paused, maxDt, smallestStore, stats, and phaseObserver
+do
+    local w = ECS.World.new({ maxEntities = 32, fixedDt = 1.0 / 60.0, maxDt = 0.05 })
+    w:registerSoA("pos", { "x", "y" })
+    w:registerStore("boss")
+
+    local inputRuns, fixedRuns, renderRuns = 0, 0, 0
+    local observedBefore, observedAfter = 0, 0
+    w:addSystem("input", function() inputRuns = inputRuns + 1 end, 1)
+    w:addSystem("fixed_update", function() fixedRuns = fixedRuns + 1 end, 1)
+    w:addSystem("render_sync", function() renderRuns = renderRuns + 1 end, 1)
+    w:setPhaseObserver(
+        function() observedBefore = observedBefore + 1 end,
+        function() observedAfter = observedAfter + 1 end
+    )
+
+    -- Pause skips fixed_update while keeping input & render_sync alive
+    w:setPaused(true)
+    check(w:isPaused(), "world should be paused")
+    local stepsPaused = w:step(1.0 / 30.0)
+    check(stepsPaused == 0 and inputRuns == 1 and fixedRuns == 0 and renderRuns == 1, "paused step behavior")
+
+    -- Resume with 2x timeScale + maxDt clamp (0.1 clamped to 0.05 -> 0.10 scaled -> 4 substeps cap)
+    w:setPaused(false)
+    w:setTimeScale(2.0)
+    check(w:getTimeScale() == 2.0, "timeScale getter")
+    local stepsFast = w:step(0.1)
+    check(stepsFast == 4 and fixedRuns == 4, "2x timeScale with maxDt=0.05 should hit maxSubSteps=4")
+    check(observedBefore == observedAfter and observedBefore > 0, "phaseObserver before/after balanced")
+
+    -- smallestStore selects sparsest store
+    local e1, e2 = w:spawn(), w:spawn()
+    w:setSoA("pos", e1, 0, 0)
+    w:setSoA("pos", e2, 1, 1)
+    w:setComponent("boss", e1, true)
+    local small = w:smallestStore("pos", "boss")
+    check(small == w:getStore("boss"), "smallestStore must return boss store (count 1 < 2)")
+    check(w:smallestStore("pos", "nonexistent") == nil, "smallestStore must return nil if any store missing")
+
+    -- stats() zero-GC reuse
+    local st = {}
+    local res = w:stats(st)
+    check(res == st and st.alive == 2 and st.ticks == 4 and st.maxEntities == 32, "world:stats() mismatch")
+end
+
+-- 13. SpatialHash insertAABB/insertCircle multi-cell deduplication & excludeId
+do
+    local w = ECS.World.new({ maxEntities = 32 })
+    local pos = w:registerSoA("pos", { "x", "y" })
+    local boss = w:spawn()
+    local player = w:spawn()
+    w:setSoA("pos", boss, 32, 32)
+    w:setSoA("pos", player, 28, 32)
+
+    local grid = ECS.SpatialHash.new(16.0)
+    -- Boss spans 4x4 cells; player is a single point
+    grid:insertCircle(boss, 32, 32, 24.0)
+    grid:insert(player, 28, 32)
+
+    local out = {}
+    -- Query covering multiple cells must deduplicate boss to 1 occurrence
+    local n = grid:queryRadius(32, 32, 20.0, out)
+    check(n == 2, "multi-cell boss must be deduplicated in queryRadius (got " .. tostring(n) .. ")")
+
+    -- excludeId skips player without closure
+    local nExcl = grid:queryRadius(32, 32, 20.0, out, player)
+    check(nExcl == 1 and out[1] == boss, "queryRadius excludeId must skip player")
+
+    local nExact = grid:queryCircleExact(28, 32, 10.0, pos, out, player)
+    check(nExact == 1 and out[1] == boss, "queryCircleExact must dedup and exclude self")
+
+    local nearest, dSq = grid:queryNearest(28, 32, 20.0, pos, nil, player)
+    check(nearest == boss and dSq == 16, "queryNearest must exclude self and return boss")
+end
+
+-- 14. Timers upsert, getRemaining, has, cancelByTag
+do
+    local w = ECS.World.new({ maxEntities = 16 })
+    local ev = ECS.Events.new({ maxEvents = 32 })
+    local timers = ECS.Timers.new({ maxTimers = 16 })
+    timers:bindWorld(w)
+
+    local e1 = w:spawn()
+    local e2 = w:spawn()
+    check(timers:upsert(e1, "burn", 1.0, 0.5, 3), "upsert creates new timer")
+    check(timers:has(e1, "burn"), "has() returns true")
+    timers:step(0.4, ev)
+    local rem1 = timers:getRemaining(e1, "burn")
+    check(rem1 > 0.59 and rem1 < 0.61, "getRemaining tracks countdown")
+
+    -- Refresh in place instead of stacking a duplicate
+    check(timers:upsert(e1, "burn", 2.0, 0.5, 3), "upsert refreshes existing timer")
+    check(timers:size() == 1, "upsert must not duplicate timer")
+    local rem2 = timers:getRemaining(e1, "burn")
+    check(rem2 > 1.99 and rem2 < 2.01, "upsert updated remaining time")
+
+    timers:add(e2, "burn", 1.0)
+    timers:add(0, "wave", 5.0)
+    check(timers:cancelByTag("burn") == 2 and timers:size() == 1, "cancelByTag removes all matching tags")
+    check(timers:has(0, "wave"), "global timer preserved")
+
+    w:destroy(e1)
+    check(timers:getRemaining(e1, "burn") == nil, "dead entity getRemaining returns nil")
+end
+
+-- 15. Bridge2D interpolation, NanoVG Rect/Circle/HealthBar batching & viewBounds culling
+do
+    local w = ECS.World.new({ maxEntities = 16, fixedDt = 1.0 / 60.0 })
+    w:registerSoA("prev_pos", { "x", "y" })
+    w:registerSoA("pos", { "x", "y" })
+    w:registerSoA("hp", { "cur", "max" })
+    w:registerStore("tag_enemy")
+
+    -- Set alpha = 0.5 via half-step
+    w:step(1.0 / 120.0)
+
+    local eIn = w:spawn()
+    local eOut = w:spawn()
+    w:setSoA("prev_pos", eIn, 0, 0)
+    w:setSoA("pos", eIn, 100, 200)
+    w:setSoA("hp", eIn, 50, 100)
+    w:setComponent("tag_enemy", eIn, true)
+
+    w:setSoA("prev_pos", eOut, 900, 900)
+    w:setSoA("pos", eOut, 1000, 1000)
+    w:setSoA("hp", eOut, 100, 100) -- full HP & outside viewBounds
+    w:setComponent("tag_enemy", eOut, true)
+
+    -- Test sprite interpolation
+    local lastPos = { x = 0, y = 0 }
+    local b2 = ECS.Bridge2D.new({ mode = "static_sprite2d" })
+    b2:registerPrefab("u", function()
+        return {
+            SetDeepEnabled = function() end,
+            ResetDeepEnabled = function() end,
+            SetPosition2D = function(_, x, y) lastPos.x, lastPos.y = x, y end,
+        }
+    end)
+    b2:bindWorld(w)
+    b2:acquireNode(eIn, "u")
+    b2:syncSprites(w, "pos", 0, "prev_pos")
+    check(lastPos.x > 49.9 and lastPos.x < 50.1 and lastPos.y > 99.9 and lastPos.y < 100.1, "Bridge2D syncSprites interpolation")
+
+    -- Mock NanoVG globals to verify batching & culling
+    local circleCalls, rectCalls, fillCalls = 0, 0, 0
+    local lastCircleX, lastCircleY = 0, 0
+    local origBegin, origCircle, origRect, origFillColor, origFill = nvgBeginPath, nvgCircle, nvgRect, nvgFillColor, nvgFill
+    nvgBeginPath = function() end
+    nvgCircle = function(_, x, y) circleCalls = circleCalls + 1; lastCircleX, lastCircleY = x, y end
+    nvgRect = function() rectCalls = rectCalls + 1 end
+    nvgFillColor = function() end
+    nvgFill = function() fillCalls = fillCalls + 1 end
+
+    local viewBounds = { minX = 0, minY = 0, maxX = 400, maxY = 400 }
+    local drawnCircles = b2:drawNanoVGCircleBatch("vg", w, "tag_enemy", "pos", 8.0, "col", viewBounds, "prev_pos")
+    check(drawnCircles == 1 and circleCalls == 1 and fillCalls == 1, "drawNanoVGCircleBatch culling & single fill")
+    check(lastCircleX > 49.9 and lastCircleX < 50.1 and lastCircleY > 99.9 and lastCircleY < 100.1, "drawNanoVGCircleBatch interpolation")
+
+    local drawnRects = b2:drawNanoVGRectBatch("vg", w, "tag_enemy", "pos", 5.0, 5.0, "col", viewBounds)
+    check(drawnRects == 1 and rectCalls == 1 and fillCalls == 2, "drawNanoVGRectBatch culling & single fill")
+
+    local drawnBars = b2:drawNanoVGHealthBars("vg", w, "tag_enemy", "pos", "hp", {
+        width = 24, height = 4, offsetY = -12, bgColor = "bg", fillColor = "fg",
+    }, viewBounds, "prev_pos")
+    check(drawnBars == 1 and rectCalls == 3 and fillCalls == 4, "drawNanoVGHealthBars 2-pass batching")
+
+    nvgBeginPath, nvgCircle, nvgRect, nvgFillColor, nvgFill = origBegin, origCircle, origRect, origFillColor, origFill
+end
+
+-- 16. Bridge3D StaticModelGroup instancing, 3-axis Euler rotation & interpolation
+do
+    local w = ECS.World.new({ maxEntities = 16, fixedDt = 1.0 / 60.0 })
+    w:registerSoA("prev_pos", { "x", "y", "z" })
+    w:registerSoA("pos", { "x", "y", "z", "pitch", "yaw", "roll" })
+    w:step(1.0 / 120.0) -- alpha = 0.5
+
+    local added, removed = 0, 0
+    local mockGroup = {
+        AddInstanceNode = function() added = added + 1 end,
+        RemoveInstanceNode = function() removed = removed + 1 end,
+    }
+    local b3 = ECS.Bridge3D.new({})
+    -- Inject scratch objects since tests run outside UrhoX C++ runtime
+    b3.scratchPos = { x = 0, y = 0, z = 0 }
+    b3.scratchRot = {
+        p = 0, y = 0, r = 0,
+        FromEulerAngles = function(self, p, y, r) self.p, self.y, self.r = p, y, r end,
+    }
+    b3:registerInstancedGroup("minion", mockGroup, function()
+        return {
+            x = 0, y = 0, z = 0, p = 0, yaw = 0, r = 0,
+            SetDeepEnabled = function() end,
+            ResetDeepEnabled = function() end,
+            SetPosition = function(self, v) self.x, self.y, self.z = v.x, v.y, v.z end,
+            SetRotation = function(self, q) self.p, self.yaw, self.r = q.p, q.y, q.r end,
+        }
+    end)
+    b3:bindWorld(w)
+
+    local m = w:spawn()
+    w:setSoA("prev_pos", m, 0, 10, 20)
+    w:setSoA("pos", m, 10, 20, 30, 15, 45, 5)
+    local node = b3:acquireNode(m, "minion")
+    check(added == 1 and node ~= nil, "registerInstancedGroup must call AddInstanceNode on acquire")
+
+    b3:syncTransforms(w, "pos", "prev_pos")
+    check(node.x > 4.9 and node.x < 5.1 and node.y > 14.9 and node.y < 15.1 and node.z > 24.9 and node.z < 25.1, "Bridge3D interpolation")
+    check(node.p == 15 and node.yaw == 45 and node.r == 5, "Bridge3D 3-axis Euler rotation")
+
+    w:destroy(m)
+    check(removed == 1, "Bridge3D instanced release must call RemoveInstanceNode")
+end
+
+-- 17. Snapshot export/import, ID remapping & schema evolution resilience
+do
+    local w1 = ECS.World.new({ maxEntities = 32 })
+    w1:registerSoA("pos", { "x", "y" })
+    w1:registerSoA("hp", { "cur", "max" })
+    w1:registerStore("tag_player")
+    w1:registerStore("transient_handle")
+
+    local player = w1:spawn()
+    local enemy = w1:spawn()
+    w1:setSoA("pos", player, 10, 20)
+    w1:setSoA("hp", player, 80, 100)
+    w1:setComponent("tag_player", player, true)
+    w1:setComponent("transient_handle", player, "DO_NOT_SAVE")
+    w1:setSoA("pos", enemy, 50, 60)
+    w1:setSoA("hp", enemy, 30, 30)
+
+    local snap, idMap = ECS.Snapshot.export(w1, { soa = { "pos", "hp" }, stores = { "tag_player" } })
+    local savedPlayerIdx = idMap[player]
+    check(snap.entityCount == 2 and savedPlayerIdx ~= nil, "snapshot export entityCount & idMap")
+    check(#snap.stores == 1 and snap.stores[1].name == "tag_player", "snapshot store filtering excludes transient stores")
+
+    -- Import into a new world where `pos` has an extra field & reordered columns
+    local w2 = ECS.World.new({ maxEntities = 32 })
+    w2:registerSoA("pos", { "y", "x", "rot" })
+    w2:registerSoA("hp", { "cur", "max" })
+    w2:registerStore("tag_player")
+
+    local logicalToId = ECS.Snapshot.import(w2, snap)
+    local restoredPlayer = logicalToId[savedPlayerIdx]
+    check(w2:getAliveCount() == 2, "restored entity count")
+    check(w2:has("tag_player", restoredPlayer), "restored player tag")
+    local pi = w2:getSoAIndex("pos", restoredPlayer)
+    local pos2 = w2:getSoA("pos")
+    check(pos2.x[pi] == 10 and pos2.y[pi] == 20, "snapshot field-name mapping survived column reorder & addition")
+
+    -- JSON wrapper test with mock cjson
+    local mockJson = {
+        encode = function(t) return t end,
+        decode = function(s) return s end,
+    }
+    local encoded, _ = ECS.Snapshot.encodeJSON(w1, { soa = { "pos" }, stores = { "tag_player" } }, mockJson)
+    local map3, err3 = ECS.Snapshot.decodeJSON(w2, encoded, nil, mockJson)
+    check(err3 == nil and map3 ~= nil and w2:getAliveCount() == 2, "encodeJSON/decodeJSON roundtrip")
+end
+
+-- 18. Version & unified export check
+do
+    check(ECS.VERSION == "1.5.0", "ECS.VERSION must be 1.5.0")
+    check(ECS.World and ECS.Pool and ECS.SpatialHash and ECS.Events and ECS.Timers and ECS.Snapshot and ECS.Bridge2D and ECS.Bridge3D, "all modules exported")
 end
 
 print(string.format("All %d ECS checks passed!", passed))

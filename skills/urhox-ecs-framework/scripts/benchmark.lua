@@ -120,12 +120,47 @@ local function runBenchmark()
     local churnElapsedMs = (os.clock() - t2) * 1000.0
     local churnMemAfter = collectgarbage("count")
 
-    print("=== UrhoX ECS Benchmark ===")
+    -- 4. Timers (1,000 repeating/one-shot) + Auto-aim queryNearest + multi-cell insertCircle benchmark
+    local timers = ECS.Timers.new({ maxTimers = 2048 })
+    local events = ECS.Events.new({ maxEvents = 4096 })
+    timers:bindWorld(world)
+    do
+        local pos = world:getSoA("pos")
+        local ids = pos.dense
+        local timerCount = pos.count < 1000 and pos.count or 1000
+        for i = 1, timerCount do
+            timers:add(ids[i], 1, 0.05 + (i % 10) * 0.01, 0.25, 0)
+        end
+    end
+    collectgarbage("collect")
+    local auxMemBefore = collectgarbage("count")
+    local t3 = os.clock()
+    local timerFiredTotal = 0
+    local nearestFound = 0
+    for _ = 1, FRAMES do
+        timerFiredTotal = timerFiredTotal + timers:step(DT, events)
+        events:clear()
+        local pos = world:getSoA("pos")
+        local px, py = pos.x, pos.y
+        local ids = pos.dense
+        local sampleCount = pos.count < 200 and pos.count or 200
+        for i = 1, sampleCount do
+            local best = grid:queryNearest(px[i], py[i], 96.0, pos, nil, ids[i])
+            if best then
+                nearestFound = nearestFound + 1
+            end
+        end
+    end
+    local auxElapsedMs = (os.clock() - t3) * 1000.0
+    local auxMemAfter = collectgarbage("count")
+
+    print("=== UrhoX ECS Benchmark (v" .. tostring(ECS.VERSION) .. ") ===")
     print(string.format("Entities:        %d", ENTITY_COUNT))
     print(string.format("Spawn time:      %.2f ms", spawnMs))
     print(string.format("Avg frame time:  %.3f ms (%.1f FPS budget)", avgFrameMs, 1000.0 / math_max(avgFrameMs, 0.001)))
     print(string.format("Steady GC delta: %.3f KB/frame", kbPerFrame))
     print(string.format("Churn (%d/f):   %.3f ms/frame | GC delta %.3f KB/frame", CHURN_PER_FRAME, churnElapsedMs / FRAMES, (churnMemAfter - churnMemBefore) / FRAMES))
+    print(string.format("Timers+Aim/f:    %.3f ms/frame | GC delta %.3f KB/frame (fired=%d, aimed=%d)", auxElapsedMs / FRAMES, (auxMemAfter - auxMemBefore) / FRAMES, timerFiredTotal, nearestFound))
     print(string.format("Grid stats:      active=%d cached=%d maxBucket=%d", activeCells, cachedBuckets, maxBucket))
     print(string.format("Neighbor hits:   %d", totalNeighbors))
 end

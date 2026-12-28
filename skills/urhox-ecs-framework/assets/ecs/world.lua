@@ -11,6 +11,16 @@ World.__index = World
 
 local INDEX_MASK = 0xFFFFFF
 local GEN_MASK = 0xFFFFFF
+local MAX_SOA_FIELDS = 8
+
+local RESERVED_SOA_FIELDS = {
+    name = true,
+    fields = true,
+    fieldCount = true,
+    dense = true,
+    sparse = true,
+    count = true,
+}
 
 local table_sort = table.sort
 
@@ -39,7 +49,7 @@ local function unpackGen(id)
 end
 
 --- Create a new ECS World.
---- @param opts table|nil { maxEntities?: number, fixedDt?: number, maxSubSteps?: number }
+--- @param opts table|nil { maxEntities?: number, fixedDt?: number, maxSubSteps?: number, maxDt?: number, timeScale?: number, paused?: boolean }
 function World.new(opts)
     local self = setmetatable({}, World)
     self:_init(opts)
@@ -52,8 +62,12 @@ function World:_init(opts)
     self.maxEntities = opts.maxEntities or 16384
     self.fixedDt = opts.fixedDt or (1.0 / 60.0)
     self.maxSubSteps = opts.maxSubSteps or 4
+    self.maxDt = opts.maxDt or 0.1
+    self.timeScale = opts.timeScale or 1.0
+    self.paused = opts.paused == true
     self.accumulator = 0.0
     self.alpha = 0.0
+    self.tickCount = 0
 
     self.nextIndex = 0
     self.aliveCount = 0
@@ -79,6 +93,9 @@ function World:_init(opts)
 
     self.destroyHooks = {}
     self.destroyHookCount = 0
+
+    self.phaseBeforeHook = nil
+    self.phaseAfterHook = nil
 
     self.phases = {}        -- phaseName -> { { fn = fn, order = n }, ... }
     for i = 1, #DEFAULT_PHASES do
@@ -136,6 +153,54 @@ end
 --- Return current live entity count.
 function World:getAliveCount()
     return self.aliveCount
+end
+
+--- Set simulation time scale (clamped >= 0.0). Useful for hitstop, slow-motion, or fast-forward.
+function World:setTimeScale(scale)
+    if not scale or scale < 0.0 then
+        self.timeScale = 0.0
+    else
+        self.timeScale = scale
+    end
+end
+
+--- Return current simulation time scale.
+function World:getTimeScale()
+    return self.timeScale
+end
+
+--- Pause or resume fixed-timestep simulation phases (`input` and `render_sync` continue to run).
+function World:setPaused(paused)
+    self.paused = paused == true
+end
+
+--- Return whether fixed-timestep simulation is currently paused.
+function World:isPaused()
+    return self.paused
+end
+
+--- Register optional observer hooks called before/after each phase (e.g. urhox-libs/Profiler beginScope/endScope).
+--- Pass `nil, nil` to disable with zero overhead.
+function World:setPhaseObserver(beforeFn, afterFn)
+    self.phaseBeforeHook = beforeFn
+    self.phaseAfterHook = afterFn
+end
+
+--- Return diagnostic stats for HUD/profiling (pass a reusable `outStats` table for zero GC).
+function World:stats(outStats)
+    local out = outStats or {}
+    out.alive = self.aliveCount
+    out.peakSlots = self.nextIndex
+    out.freeSlots = self.freeCount
+    out.maxEntities = self.maxEntities
+    out.pendingDestroy = self.pendingDestroyCount
+    out.soaStores = self.soaCount
+    out.sparseStores = self.storeCount
+    out.ticks = self.tickCount
+    out.paused = self.paused
+    out.timeScale = self.timeScale
+    out.alpha = self.alpha
+    return out
 end
 
 --- Register a callback invoked right before an entity's components are removed.
@@ -237,13 +302,16 @@ end
 -- Structure-of-Arrays (SoA) Component Stores (Hot Numeric Data)
 -- ============================================================================
 
---- Register a Structure-of-Arrays store with named numeric fields.
+--- Register a Structure-of-Arrays store with 1..8 named numeric fields.
 --- Example: world:registerSoA("pos", { "x", "y" })
 function World:registerSoA(name, fields)
     if self.soaStores[name] then
         return self.soaStores[name]
     end
-    local fieldCount = #fields
+    local fieldCount = type(fields) == "table" and #fields or 0
+    if fieldCount < 1 or fieldCount > MAX_SOA_FIELDS then
+        error("ECS World:registerSoA('" .. tostring(name) .. "') requires 1.." .. tostring(MAX_SOA_FIELDS) .. " fields, got " .. tostring(fieldCount))
+    end
     local fieldCopy = {}
     local store = {
         name = name,
@@ -255,6 +323,9 @@ function World:registerSoA(name, fields)
     }
     for i = 1, fieldCount do
         local f = fields[i]
+        if type(f) ~= "string" or RESERVED_SOA_FIELDS[f] then
+            error("ECS World:registerSoA('" .. tostring(name) .. "') invalid or reserved field name: " .. tostring(f))
+        end
         fieldCopy[i] = f
         store[f] = {}
     end
@@ -451,6 +522,44 @@ function World:getStoreCount(name)
     return store and store.count or 0
 end
 
+--- Return the smallest registered store (SoA or SparseSet) among up to 4 names (zero GC).
+--- Use the returned store to drive multi-component hot loops over the sparsest set.
+--- Returns nil if any provided non-nil store name is not registered.
+function World:smallestStore(n1, n2, n3, n4)
+    local best = nil
+    local bestCount = nil
+    if n1 then
+        local s = self.soaStores[n1] or self.stores[n1]
+        if not s then return nil end
+        best = s
+        bestCount = s.count
+    end
+    if n2 then
+        local s = self.soaStores[n2] or self.stores[n2]
+        if not s then return nil end
+        if not best or s.count < bestCount then
+            best = s
+            bestCount = s.count
+        end
+    end
+    if n3 then
+        local s = self.soaStores[n3] or self.stores[n3]
+        if not s then return nil end
+        if not best or s.count < bestCount then
+            best = s
+            bestCount = s.count
+        end
+    end
+    if n4 then
+        local s = self.soaStores[n4] or self.stores[n4]
+        if not s then return nil end
+        if not best or s.count < bestCount then
+            best = s
+        end
+    end
+    return best
+end
+
 --- Clear a single SoA or SparseSet store in place without destroying the entities themselves.
 --- Useful for resetting temporary tags or buffs between phases/waves.
 function World:clearStore(name)
@@ -549,24 +658,39 @@ function World:runPhase(phase, dt)
     if not list then
         return
     end
+    local beforeHook = self.phaseBeforeHook
+    local afterHook = self.phaseAfterHook
+    if beforeHook then
+        beforeHook(phase, dt)
+    end
     for i = 1, #list do
         list[i].fn(self, dt)
+    end
+    if afterHook then
+        afterHook(phase, dt)
     end
 end
 
 --- Advance the world by frame delta time using fixed-timestep accumulation.
---- Runs: input -> fixed_update (0..maxSubSteps) -> collision -> cleanup -> render_sync
+--- Runs: input -> [fixed_update -> collision -> cleanup -> flush] (0..maxSubSteps) -> render_sync
+--- When paused or timeScale == 0, runs only `input` and `render_sync` while preserving interpolation alpha.
 function World:step(dt)
+    local maxDt = self.maxDt
     if dt < 0.0 then
         dt = 0.0
-    elseif dt > 0.1 then
-        dt = 0.1
+    elseif dt > maxDt then
+        dt = maxDt
     end
 
     self:runPhase("input", dt)
 
+    if self.paused or self.timeScale <= 0.0 then
+        self:runPhase("render_sync", dt)
+        return 0
+    end
+
     local fixedDt = self.fixedDt
-    local acc = self.accumulator + dt
+    local acc = self.accumulator + dt * self.timeScale
     local steps = 0
     local maxSteps = self.maxSubSteps
 
@@ -575,6 +699,7 @@ function World:step(dt)
         self:runPhase("collision", fixedDt)
         self:runPhase("cleanup", fixedDt)
         self:flush()
+        self.tickCount = self.tickCount + 1
         acc = acc - fixedDt
         steps = steps + 1
     end
@@ -673,6 +798,7 @@ function World:clearEntities()
 
     self.accumulator = 0.0
     self.alpha = 0.0
+    self.tickCount = 0
 end
 
 return World

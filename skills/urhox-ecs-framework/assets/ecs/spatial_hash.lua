@@ -9,6 +9,8 @@ local math_floor = math.floor
 -- Pack signed 31-bit cell coordinates into a single Lua 5.4 64-bit integer.
 -- Safe range per axis: [-1,073,741,824 .. +1,073,741,823] cells with zero collision.
 local COORD_MASK = 0x7FFFFFFF
+local INDEX_MASK = 0xFFFFFF
+local MAX_STAMP = 0x7FFFFFFE
 
 local function cellKey(cx, cy)
     return ((cx & COORD_MASK) << 31) | (cy & COORD_MASK)
@@ -29,6 +31,22 @@ function SpatialHash:_init(cellSize)
     self.buckets = {}       -- cellKey -> { n = count, [1..n] = entityId }
     self.activeKeys = {}    -- flat list of cellKeys touched this frame
     self.activeCount = 0
+    self.hasMultiCell = false
+    self.queryStamp = 0
+    self.visitedStamp = {}  -- entitySlot -> last seen queryStamp (zero-GC dedup for multi-cell inserts)
+end
+
+function SpatialHash:_nextStamp()
+    local s = self.queryStamp + 1
+    if s > MAX_STAMP then
+        local visited = self.visitedStamp
+        for k in pairs(visited) do
+            visited[k] = nil
+        end
+        s = 1
+    end
+    self.queryStamp = s
+    return s
 end
 
 --- Clear all buckets in O(activeCells) with zero table allocations.
@@ -41,9 +59,10 @@ function SpatialHash:clear()
         activeKeys[i] = nil
     end
     self.activeCount = 0
+    self.hasMultiCell = false
 end
 
---- Insert a point entity into its grid cell.
+--- Insert a point entity into its single grid cell.
 function SpatialHash:insert(entityId, x, y)
     local inv = self.invCellSize
     local cx = math_floor(x * inv)
@@ -66,7 +85,51 @@ function SpatialHash:insert(entityId, x, y)
     bucket[n] = entityId
 end
 
---- Drop empty cached bucket tables to reclaim memory between waves/stages.
+--- Insert a large entity covering an AABB into every overlapped grid cell (prevents large bosses/AOEs
+--- from being missed by smaller radius queries). Automatically enables zero-GC stamp deduplication.
+function SpatialHash:insertAABB(entityId, minWorldX, minWorldY, maxWorldX, maxWorldY)
+    local inv = self.invCellSize
+    local minX = math_floor(minWorldX * inv)
+    local maxX = math_floor(maxWorldX * inv)
+    local minY = math_floor(minWorldY * inv)
+    local maxY = math_floor(maxWorldY * inv)
+
+    if minX ~= maxX or minY ~= maxY then
+        self.hasMultiCell = true
+    end
+
+    local buckets = self.buckets
+    local activeKeys = self.activeKeys
+    local activeCount = self.activeCount
+
+    for cx = minX, maxX do
+        local rowBase = (cx & COORD_MASK) << 31
+        for cy = minY, maxY do
+            local key = rowBase | (cy & COORD_MASK)
+            local bucket = buckets[key]
+            if not bucket then
+                bucket = { n = 0 }
+                buckets[key] = bucket
+            end
+            if bucket.n == 0 then
+                activeCount = activeCount + 1
+                activeKeys[activeCount] = key
+            end
+            local n = bucket.n + 1
+            bucket.n = n
+            bucket[n] = entityId
+        end
+    end
+
+    self.activeCount = activeCount
+end
+
+--- Insert a circular entity with radius into all overlapped grid cells (ideal for bosses or large obstacles).
+function SpatialHash:insertCircle(entityId, x, y, radius)
+    self:insertAABB(entityId, x - radius, y - radius, x + radius, y + radius)
+end
+
+--- Drop empty cached bucket tables and deduplication stamps to reclaim memory between waves/stages.
 function SpatialHash:shrink()
     local buckets = self.buckets
     local removed = 0
@@ -76,6 +139,11 @@ function SpatialHash:shrink()
             removed = removed + 1
         end
     end
+    local visited = self.visitedStamp
+    for k in pairs(visited) do
+        visited[k] = nil
+    end
+    self.queryStamp = 0
     return removed
 end
 
@@ -95,36 +163,16 @@ function SpatialHash:stats()
 end
 --- Query all candidate entity IDs within the AABB covering (x, y, radius).
 --- Writes results into caller-provided `outIds` table starting at index 1 (zero GC).
+--- Automatically deduplicates multi-cell entities when `insertAABB`/`insertCircle` was used.
+--- Optional `excludeId` skips a specific entity (e.g. self during boids/separation).
 --- Returns the number of candidate entity IDs written.
-function SpatialHash:queryRadius(x, y, radius, outIds)
-    local inv = self.invCellSize
-    local minX = math_floor((x - radius) * inv)
-    local maxX = math_floor((x + radius) * inv)
-    local minY = math_floor((y - radius) * inv)
-    local maxY = math_floor((y + radius) * inv)
-
-    local buckets = self.buckets
-    local outCount = 0
-
-    for cx = minX, maxX do
-        local rowBase = (cx & COORD_MASK) << 31
-        for cy = minY, maxY do
-            local bucket = buckets[rowBase | (cy & COORD_MASK)]
-            if bucket and bucket.n > 0 then
-                local bn = bucket.n
-                for i = 1, bn do
-                    outCount = outCount + 1
-                    outIds[outCount] = bucket[i]
-                end
-            end
-        end
-    end
-
-    return outCount
+function SpatialHash:queryRadius(x, y, radius, outIds, excludeId)
+    return self:queryAABB(x - radius, y - radius, x + radius, y + radius, outIds, excludeId)
 end
 
 --- Query all candidate entity IDs inside an explicit AABB.
-function SpatialHash:queryAABB(minWorldX, minWorldY, maxWorldX, maxWorldY, outIds)
+--- Optional `excludeId` skips a specific entity.
+function SpatialHash:queryAABB(minWorldX, minWorldY, maxWorldX, maxWorldY, outIds, excludeId)
     local inv = self.invCellSize
     local minX = math_floor(minWorldX * inv)
     local maxX = math_floor(maxWorldX * inv)
@@ -134,40 +182,28 @@ function SpatialHash:queryAABB(minWorldX, minWorldY, maxWorldX, maxWorldY, outId
     local buckets = self.buckets
     local outCount = 0
 
-    for cx = minX, maxX do
-        local rowBase = (cx & COORD_MASK) << 31
-        for cy = minY, maxY do
-            local bucket = buckets[rowBase | (cy & COORD_MASK)]
-            if bucket and bucket.n > 0 then
-                local bn = bucket.n
-                for i = 1, bn do
-                    outCount = outCount + 1
-                    outIds[outCount] = bucket[i]
+    if not self.hasMultiCell then
+        for cx = minX, maxX do
+            local rowBase = (cx & COORD_MASK) << 31
+            for cy = minY, maxY do
+                local bucket = buckets[rowBase | (cy & COORD_MASK)]
+                if bucket and bucket.n > 0 then
+                    local bn = bucket.n
+                    for i = 1, bn do
+                        local id = bucket[i]
+                        if id ~= excludeId then
+                            outCount = outCount + 1
+                            outIds[outCount] = id
+                        end
+                    end
                 end
             end
         end
+        return outCount
     end
 
-    return outCount
-end
-
---- Exact circle query with broad-phase grid lookup + squared-distance narrow-phase filter.
---- Generation-checked against `posStore` (`posStore.dense[pi] == id`).
---- Writes matching live entity IDs into caller-provided `outIds` starting at index 1 (zero GC).
-function SpatialHash:queryCircleExact(x, y, radius, posStore, outIds)
-    local inv = self.invCellSize
-    local minX = math_floor((x - radius) * inv)
-    local maxX = math_floor((x + radius) * inv)
-    local minY = math_floor((y - radius) * inv)
-    local maxY = math_floor((y + radius) * inv)
-    local radSq = radius * radius
-
-    local buckets = self.buckets
-    local pSparse = posStore.sparse
-    local pDense = posStore.dense
-    local px, py = posStore.x, posStore.y
-    local outCount = 0
-
+    local stamp = self:_nextStamp()
+    local visited = self.visitedStamp
     for cx = minX, maxX do
         local rowBase = (cx & COORD_MASK) << 31
         for cy = minY, maxY do
@@ -176,11 +212,10 @@ function SpatialHash:queryCircleExact(x, y, radius, posStore, outIds)
                 local bn = bucket.n
                 for i = 1, bn do
                     local id = bucket[i]
-                    local pi = pSparse[id & 0xFFFFFF]
-                    if pi and pDense[pi] == id then
-                        local dx = px[pi] - x
-                        local dy = py[pi] - y
-                        if (dx * dx + dy * dy) <= radSq then
+                    if id ~= excludeId then
+                        local slot = id & INDEX_MASK
+                        if visited[slot] ~= stamp then
+                            visited[slot] = stamp
                             outCount = outCount + 1
                             outIds[outCount] = id
                         end
@@ -193,10 +228,65 @@ function SpatialHash:queryCircleExact(x, y, radius, posStore, outIds)
     return outCount
 end
 
+--- Exact circle query with broad-phase grid lookup + squared-distance narrow-phase filter.
+--- Generation-checked against `posStore` (`posStore.dense[pi] == id`).
+--- Automatically deduplicates multi-cell entities and optionally skips `excludeId`.
+--- Writes matching live entity IDs into caller-provided `outIds` starting at index 1 (zero GC).
+function SpatialHash:queryCircleExact(x, y, radius, posStore, outIds, excludeId)
+    local inv = self.invCellSize
+    local minX = math_floor((x - radius) * inv)
+    local maxX = math_floor((x + radius) * inv)
+    local minY = math_floor((y - radius) * inv)
+    local maxY = math_floor((y + radius) * inv)
+    local radSq = radius * radius
+
+    local buckets = self.buckets
+    local pSparse = posStore.sparse
+    local pDense = posStore.dense
+    local px, py = posStore.x, posStore.y
+    local dedup = self.hasMultiCell
+    local stamp = dedup and self:_nextStamp() or 0
+    local visited = self.visitedStamp
+    local outCount = 0
+
+    for cx = minX, maxX do
+        local rowBase = (cx & COORD_MASK) << 31
+        for cy = minY, maxY do
+            local bucket = buckets[rowBase | (cy & COORD_MASK)]
+            if bucket and bucket.n > 0 then
+                local bn = bucket.n
+                for i = 1, bn do
+                    local id = bucket[i]
+                    if id ~= excludeId then
+                        local slot = id & INDEX_MASK
+                        local pi = pSparse[slot]
+                        if pi and pDense[pi] == id then
+                            if not dedup or visited[slot] ~= stamp then
+                                if dedup then
+                                    visited[slot] = stamp
+                                end
+                                local dx = px[pi] - x
+                                local dy = py[pi] - y
+                                if (dx * dx + dy * dy) <= radSq then
+                                    outCount = outCount + 1
+                                    outIds[outCount] = id
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return outCount
+end
+
 --- Find the nearest live entity within `maxRadius` (ideal for auto-aim, towers, RTS aggro).
 --- Optional `filterFn(entityId)` returns true/truthy to accept a candidate (pass a module-level function to avoid GC).
+--- Optional `excludeId` skips self without needing a closure filter.
 --- Returns `bestEntityId, bestDistSq` (or `nil, nil` if none found).
-function SpatialHash:queryNearest(x, y, maxRadius, posStore, filterFn)
+function SpatialHash:queryNearest(x, y, maxRadius, posStore, filterFn, excludeId)
     local inv = self.invCellSize
     local minX = math_floor((x - maxRadius) * inv)
     local maxX = math_floor((x + maxRadius) * inv)
@@ -209,6 +299,9 @@ function SpatialHash:queryNearest(x, y, maxRadius, posStore, filterFn)
     local pSparse = posStore.sparse
     local pDense = posStore.dense
     local px, py = posStore.x, posStore.y
+    local dedup = self.hasMultiCell
+    local stamp = dedup and self:_nextStamp() or 0
+    local visited = self.visitedStamp
 
     for cx = minX, maxX do
         local rowBase = (cx & COORD_MASK) << 31
@@ -218,14 +311,22 @@ function SpatialHash:queryNearest(x, y, maxRadius, posStore, filterFn)
                 local bn = bucket.n
                 for i = 1, bn do
                     local id = bucket[i]
-                    local pi = pSparse[id & 0xFFFFFF]
-                    if pi and pDense[pi] == id then
-                        local dx = px[pi] - x
-                        local dy = py[pi] - y
-                        local dSq = dx * dx + dy * dy
-                        if dSq <= bestDistSq and (not filterFn or filterFn(id)) then
-                            bestDistSq = dSq
-                            bestId = id
+                    if id ~= excludeId then
+                        local slot = id & INDEX_MASK
+                        local pi = pSparse[slot]
+                        if pi and pDense[pi] == id then
+                            if not dedup or visited[slot] ~= stamp then
+                                if dedup then
+                                    visited[slot] = stamp
+                                end
+                                local dx = px[pi] - x
+                                local dy = py[pi] - y
+                                local dSq = dx * dx + dy * dy
+                                if dSq <= bestDistSq and (not filterFn or filterFn(id)) then
+                                    bestDistSq = dSq
+                                    bestId = id
+                                end
+                            end
                         end
                     end
                 end

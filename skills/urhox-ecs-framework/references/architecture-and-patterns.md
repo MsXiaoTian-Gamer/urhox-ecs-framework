@@ -1,4 +1,4 @@
-# ECS 架构设计与核心模式
+# ECS 架构设计与核心模式（v1.5.0）
 
 ## 1. Entity ID 编码方案（Lua 5.4 64-bit Integer）
 
@@ -21,65 +21,98 @@ end
 ```
 
 **优势**：
-- 防止「悬空引用（Stale Reference）」：子弹记录了目标敌人 `targetId`，如果该敌人死亡并被新敌人复用了同一个 `index`，由于 `generation` 不同，`world:isAlive(targetId)` 会立刻返回 `false`。
+- 防止「悬空引用（Stale Reference）」：子弹记录了目标敌人 `targetId`，若该敌人死亡并被新敌人复用了同一个 `index`，由于 `generation` 不同，`world:isAlive(targetId)` 与 `pDense[pi] == id` 会立刻拦截。
 - 可直接作为数组/哈希表键使用，无对象创建成本。
 
-## 2. SoA vs SparseSet 选型策略
+## 2. SoA vs SparseSet 选型策略与小表驱动
 
 | 维度 | SoA Store (`registerSoA`) | SparseSet Store (`registerStore`) |
 | :--- | :--- | :--- |
-| 适用数据 | 位置、速度、血量、半径、倒计时等高频数值 | AI 状态机、装备配置、渲染句柄、标签等低频/复杂对象 |
+| 适用数据 | 位置、速度、血量、半径、倒计时等高频数值（1..8 字段） | AI 状态机、装备配置、标签等低频/复杂对象 |
 | 内存布局 | 每个字段独立一条紧凑数组（`x[]`, `y[]`） | `dense[]` + `data[]`（存表或布尔值） |
 | 遍历速度 | 极快（顺序访问纯数值数组） | 快（紧凑遍历，无空洞） |
 | 增删复杂度 | O(1) Swap-and-Pop | O(1) Swap-and-Pop |
-| 典型用法 | 移动、积分、边界裁剪、空间哈希写入 | 状态切换、掉落配置、Boss 阶段逻辑 |
+| 约束 | 强制 1..8 字段，禁止保留字段名（`dense/sparse/count/name/fields/fieldCount`） | 无字段限制 |
 
-## 3. 确定性系统阶段（System Phases）
-
-为避免系统间相互踩踏数据或遍历中途修改数组，推荐严格按 5 个阶段注册系统：
-
-1. **`input`**：读取摇杆、键盘或触控输入，写入玩家实体组件。
-2. **`fixed_update`**：以固定步长（`1/60s`）运行移动、AI、技能冷却、弹道更新。
-3. **`collision`**：清空并重建 `SpatialHash`，执行宽相/窄相检测；命中后只修改数值或调用 `world:destroyDeferred(e)`，不立即删除。
-4. **`cleanup`**：执行帧末清理逻辑（如状态重置、消费瞬时事件等）。使用 `World:step()` 驱动循环时，框架会在 `cleanup` 阶段结束后**自动调用一次 `world:flush()`** 完成延迟销毁、组件 Swap-and-Pop 压缩与 ID 回收并触发 `onDestroy` 钩子，**切勿在 `cleanup` 系统内重复调用 `world:flush()`**（仅在手动逐阶段调用 `world:runPhase()` 时自行调用一次 `world:flush()`）。
-5. **`render_sync`**：仅以显示帧率将最终变换同步给 `StaticSprite2D` / 3D Node 池。NanoVG 绘制必须单独放在 `SubscribeToEvent(vg, "NanoVGRender", ...)` 回调中并以 `nvgBeginFrame` / `nvgEndFrame` 包围（不得在 `render_sync` 中直接调用）。
-
-## 4. 延迟销毁与事件队列
-
-### 为什么必须延迟销毁？
-SparseSet 删除第 `i` 个元素时，会把末尾第 `count` 个元素搬到第 `i` 位。如果在 `for i = 1, store.count do` 中直接删除，搬过来的末尾元素会在本帧被跳过，甚至导致数组越界。
-
-正确做法：
-- 在 `fixed_update` / `collision` 中调用 `world:destroyDeferred(e)`。
-- 使用 `World:step()` 时，`cleanup` 阶段结束后会自动调用 `world:flush()`（不要在 `cleanup` 系统内重复调用）；若自行按阶段调用 `runPhase()`，则在 `cleanup` 后统一调用一次 `world:flush()`。
-
-### 零 GC 帧内事件缓冲（`ECS.Events`）
-伤害数字、音效触发、爆炸粒子等瞬时事件，不要用发布-订阅闭包广播，直接使用内置的 `ECS.Events`：
+### 小表驱动多组件遍历（`world:smallestStore`）
+当一个系统需要同时读取多个组件（例如 `pos` 有 5,000 个、`hp` 有 3,000 个、`tag_boss` 只有 3 个）时，应始终用实体数最少的 Store 作为外层循环：
 
 ```lua
-local events = ECS.Events.new({ maxEvents = 1024 })
-local EVENT_HIT = 1
-
--- 写入事件（零 Table 分配）
-events:push(EVENT_HIT, hitX, hitY, dmg, targetId)
-
--- 消费事件
-for i = 1, events.count do
-    local t, x, y, dmg = events.type[i], events.a[i], events.b[i], events.c[i]
-    -- ...
+local driver = world:smallestStore("pos", "hp", "tag_boss")
+if not driver or driver.count == 0 then return end
+local ids = driver.dense
+for i = 1, driver.count do
+    local id = ids[i]
+    local pi = world:getSoAIndex("pos", id)
+    local hi = world:getSoAIndex("hp", id)
+    if pi and hi then
+        -- 仅遍历 3 次而非 5,000 次
+    end
 end
+```
 
--- 消费完毕后 O(1) 清空，零 GC
+## 3. 确定性系统阶段、暂停与时间缩放
+
+推荐严格按 5 个阶段注册系统：
+
+1. **`input`**：读取摇杆、键盘或触控输入（即使 `world:setPaused(true)` 也会继续运行，保证暂停菜单/视角控制正常响应）。
+2. **`fixed_update`**：以固定步长（`1/60s`）运行 `prev_pos` 快照、移动、AI、技能冷却、弹道更新。
+   - **暂停**：调用 `world:setPaused(true)`（肉鸽三选一升级弹窗、打开背包），跳过模拟但保留 `alpha` 不跳变。
+   - **顿帧 / 子弹时间 / 2x 加速**：调用 `world:setTimeScale(0.15)` 或 `world:setTimeScale(2.0)`。
+3. **`collision`**：清空并重建 `SpatialHash`，执行宽相/窄相检测；命中后只修改数值或调用 `world:destroyDeferred(e)`，不立即删除。
+4. **`cleanup`**：执行帧末清理逻辑。使用 `World:step()` 驱动循环时，框架会在 `cleanup` 阶段结束后**自动调用一次 `world:flush()`**（切勿在 `cleanup` 系统内重复调用）。
+5. **`render_sync`**：同步变换给 `StaticSprite2D` / 3D Node / `StaticModelGroup`，并消费 `ECS.Events` 触发音频/特效。NanoVG 绘制必须放在 `NanoVGRender` 事件回调中（不得在 `render_sync` 中调用）。
+
+## 4. 空间哈希：点实体 vs 跨格大实体（Boss/障碍物）
+
+- **普通小实体（直径 ≤ `cellSize`）**：用 `grid:insert(e, x, y)`，单格写入极速零开销。
+- **大实体（Boss、爆炸圈、大型建筑，半径 > `cellSize/2`）**：用 `grid:insertCircle(e, x, y, radius)` 或 `grid:insertAABB(e, minX, minY, maxX, maxY)`，实体写入覆盖的全部格子；查询时 `SpatialHash` 会自动启用基于递增整型 `queryStamp` 的零 GC 去重（同一实体不会在同一查询中重复返回），纯点插入帧则完全不走去重分支。
+- **排除自身（Boids 分离力 / 自动索敌）**：直接传可选参数 `excludeId`：
+  - `grid:queryRadius(x, y, r, hits, selfId)`
+  - `grid:queryCircleExact(x, y, r, pos, hits, selfId)`
+  - `grid:queryNearest(x, y, maxR, pos, filterFn, selfId)`
+
+## 5. 零 GC 定时器、帧事件与 `SoundPlayer` 音频联动
+
+### `ECS.Timers`（冷却、Buff、DOT、刷怪波次）
+- `timers:add(e, tag, delay, interval, repeats)`：常规调度（`repeats = 1` 单次，`N` 有限次，`0` 无限循环）。
+- `timers:upsert(e, tag, delay, interval, repeats)`：原地刷新同 `(e, tag)` 定时器，避免灼烧/中毒/无敌帧重复叠加。
+- `timers:getRemaining(e, tag)` / `timers:has(e, tag)`：直接读取剩余冷却秒数驱动 HUD 技能冷却遮罩。
+- `timers:cancelByTag(tag)`：波次结束一键清除某类全局定时器。
+
+### 帧事件驱动 `urhox-libs/Audio/SoundPlayer`（防止同屏爆音）
+不要在 `collision` 循环里直接调 `SoundSource:Play()`（同帧击杀 40 个敌人会瞬间爆音并卡顿），而是先写入 `ECS.Events`，在 `render_sync` 中消费并交给 UrhoX 自带的 `urhox-libs/Audio/SoundPlayer`（自带同名并发上限、语音池抢占与音高抖动）：
+
+```lua
+-- collision 阶段：零分配入队
+events:push(EVENT_KILL, x, y, enemyKind, enemyId)
+
+-- render_sync 阶段：消费并限流播音
+local killSfxBudget = 3
+for i = 1, events.count do
+    if events.type[i] == EVENT_KILL and killSfxBudget > 0 then
+        killSfxBudget = killSfxBudget - 1
+        soundPlayer:play("enemy_die") -- 由 SoundPlayer 进一步做语音池与音高微调
+    end
+end
 events:clear()
 ```
 
-## 5. 零 GC 定时器与自动索敌（v1.3.0）
+## 6. 2D 与 3D 桥接策略（含高刷屏插值与 GPU 实例化）
 
-- **定时器 / 冷却 / DOT**：使用 `ECS.Timers`（SoA 并行数组：`entityId` / `tag` / `remaining` / `interval` / `repeats`），绑定 `timers:bindWorld(world)` 后自动拒绝/剔除已销毁实体，触发事件直接写入 `ECS.Events`（零闭包分配）。
-- **精确圆查询 & 自动索敌**：`SpatialHash:queryCircleExact(x, y, r, posStore, outIds)` 内置 `dx*dx + dy*dy <= r*r` 与分代校验；`SpatialHash:queryNearest(x, y, maxR, posStore, filterFn)` 可直接用于割草自动索敌、塔防选目标与 RTS 仇恨搜索。
-- **层级与商店工具**：`World.layerMatch(layerA, maskA, layerB, maskB)` 位运算过滤碰撞层；`World:hasAll(e, s1, s2, s3, s4)` 多组件校验；`World:getStoreCount(name)` O(1) 计数；`World:clearStore(name)` 原地清空单个组件存储而不销毁实体。
+- **90/120Hz 高刷屏定步长插值**：注册 `prev_pos` SoA 存储，在 `fixed_update` 最早系统（`order = 5`）拷贝上一帧 `pos -> prev_pos`，渲染时将 `"prev_pos"` 传给 `Bridge2D:syncSprites` / `drawNanoVG*Batch` 或 `Bridge3D:syncTransforms`，桥接层自动按 `world:getAlpha()` 线性插值。
+- **2D 高密度（NanoVG）**：
+  - `drawNanoVGCircleBatch`（圆弹幕/经验球/敌人）
+  - `drawNanoVGRectBatch`（方块弹幕/地块/粒子）
+  - `drawNanoVGHealthBars`（2 次绘制完成全场掉血单位血条）
+  - 全部支持传入复用的 `viewBounds = { minX, minY, maxX, maxY }` 做视口裁剪，跳过屏幕外实体。
+- **3D 异构单位（50~500 个）**：`Bridge3D:registerPrefab()` 维护 `LOCAL` 节点池，自动复用 `Quaternion` 支持 3 轴欧拉角（`pitch`, `yaw`, `roll`）与缩放。
+- **3D 同模群集（500~3,000+ 个）**：`Bridge3D:registerInstancedGroup(key, staticModelGroup)`，利用 UrhoX 的 `StaticModelGroup` 硬件实例化，每个实体只需一个空变换 `LOCAL` 节点，DrawCall 骤降至个位数。
 
-## 6. 2D 与 3D 桥接策略
+## 7. 纯数据存档快照（`ECS.Snapshot`）
 
-- **2D 高密度（割草 / 弹幕 / 肉鸽）**：`Bridge2D` 采用 NanoVG 模式，ECS 直接驱动绘制，无需 UrhoX Node 池；仅对少量复杂骨骼动画角色（如主角、Boss）绑定独立 Node。
-- **3D 动作 / 塔防 / 群集**：`Bridge3D` 维护 `prefabKey -> freeNodes[]` 对象池，绑定 `world:onDestroy` 自动归还节点到池中，并在 `render_sync` 中批量更新位置与朝向。
+肉鸽局中续玩、塔防波次存档、模拟经营存档使用 `ECS.Snapshot`：
+- **原则**：只导出纯数值/纯表 Store（如 `pos`、`hp`、`tag_enemy`），**绝不导出** `Node` 句柄、空间哈希或临时池。
+- **UrhoX `cjson` 兼容**：所有实体自动重排为连续逻辑下标 `1..N`，输出全为 1-based 紧凑 JSON 数组，彻底规避 RapidJSON 大数字键 `%g` 精度丢失与空洞对象化问题。
+- **版本字段容错**：导入时按 `fields` 字段名映射列，即使后续版本给 `pos` 新增了 `rot` 字段或调换列顺序，旧存档仍能正确读取。
+- **读档重建视觉**：调用 `Snapshot.decodeJSON` 得到 `logicalToId` 恢复 `playerId` 等特殊引用后，遍历存活实体重新调用 `bridge:acquireNode(...)` 绑定渲染节点即可。

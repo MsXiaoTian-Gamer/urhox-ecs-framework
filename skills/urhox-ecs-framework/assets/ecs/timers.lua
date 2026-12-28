@@ -78,6 +78,83 @@ function Timers:add(entityId, tag, delay, interval, repeats)
     return true
 end
 
+--- Schedule or refresh a timer matching `(entityId, tag)` in place (zero table allocation).
+--- Ideal for refreshing buffs, invulnerability frames, or DOT durations without stacking duplicates.
+function Timers:upsert(entityId, tag, delay, interval, repeats)
+    local eid = entityId or 0
+    local w = self.world
+    if eid ~= 0 and w and not w:isAlive(eid) then
+        return false
+    end
+
+    local d = (delay and delay > 0.0) and delay or 0.0
+    local r = (repeats ~= nil) and repeats or 1
+    local iv = interval
+    if iv == nil then
+        iv = (r ~= 1) and d or 0.0
+    end
+    if r ~= 1 and iv <= 0.0 then
+        iv = d > 0.0 and d or 0.0166667
+    end
+
+    local eids = self.entityId
+    local tags = self.tag
+    for i = 1, self.count do
+        if eids[i] == eid and tags[i] == tag then
+            self.remaining[i] = d
+            self.interval[i] = iv
+            self.repeats[i] = r
+            return true
+        end
+    end
+
+    return self:add(eid, tag, d, iv, r)
+end
+
+--- Return the shortest remaining time (seconds) for an active `(entityId, tag)` timer, or nil if absent/dead.
+--- Useful for driving HUD skill cooldown overlays and buff progress bars.
+function Timers:getRemaining(entityId, tag)
+    local eid = entityId or 0
+    local w = self.world
+    if eid ~= 0 and w and not w:isAlive(eid) then
+        return nil
+    end
+    local eids = self.entityId
+    local tags = self.tag
+    local rems = self.remaining
+    local best = nil
+    for i = 1, self.count do
+        if eids[i] == eid and tags[i] == tag then
+            local rem = rems[i]
+            if best == nil or rem < best then
+                best = rem
+            end
+        end
+    end
+    return best
+end
+
+--- Return true if an active `(entityId, tag)` timer exists (generation-checked when bound to World).
+function Timers:has(entityId, tag)
+    return self:getRemaining(entityId, tag) ~= nil
+end
+
+--- Cancel all timers matching `tag` across all entities (including global timers).
+--- Returns the number of timers removed.
+function Timers:cancelByTag(tag)
+    local removed = 0
+    local tags = self.tag
+    local i = self.count
+    while i >= 1 do
+        if tags[i] == tag then
+            self:_removeAt(i)
+            removed = removed + 1
+        end
+        i = i - 1
+    end
+    return removed
+end
+
 function Timers:_removeAt(idx)
     local last = self.count
     if idx ~= last then

@@ -81,18 +81,29 @@ function state.saveRun()
     return cjson.encode(snap)
 end
 
--- 恢复局中进度（同时用 pcall 保护 cjson.decode 与 Snapshot.import，校验版本后再重置视觉节点）
+-- 恢复局中进度（先全量校验存档结构与自定义字段，确认合法后再导入；失败时零破坏当前对局）
 function state.loadRun(jsonStr, bridge)
     local okDecode, snap = pcall(cjson.decode, jsonStr)
-    if not okDecode or type(snap) ~= "table" or snap.version ~= ECS.Snapshot.FORMAT_VERSION then
+    if not okDecode or type(snap) ~= "table" then
         return false
     end
+    local valid = ECS.Snapshot.validate(state.world, snap)
+    if not valid then
+        return false
+    end
+    if snap.playerIdx ~= nil then
+        local maxN = snap.entityCount or 0
+        if type(snap.playerIdx) ~= "number" or snap.playerIdx < 1 or snap.playerIdx > maxN then
+            return false
+        end
+    end
+    -- Snapshot.import 内部也会在 clearEntities() 前执行全量预校验，避免损坏存档清空现局
     local okImport, logicalToId = pcall(ECS.Snapshot.import, state.world, snap)
     if not okImport or type(logicalToId) ~= "table" then
         return false
     end
     bridge:releaseAll()
-    state.playerId = logicalToId[snap.playerIdx]
+    state.playerId = snap.playerIdx and logicalToId[snap.playerIdx] or nil
     state.wave = snap.wave or 1
     -- 遍历存活实体为需要 2D/3D Node 的实体重新 acquireNode(...)
     return true

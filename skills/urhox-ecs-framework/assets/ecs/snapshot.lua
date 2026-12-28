@@ -116,7 +116,113 @@ function Snapshot.export(world, opts)
     return snapshot, idToLogical
 end
 
---- Import a previously exported snapshot table into `world`.
+local function isNonNegInt(n)
+    return type(n) == "number" and n >= 0 and n == math.floor(n)
+end
+
+local function isValidLogicalId(n, entityCount)
+    return type(n) == "number" and n >= 1 and n <= entityCount and n == math.floor(n)
+end
+
+--- Pre-flight validation of a decoded snapshot BEFORE mutating `world`.
+--- Guarantees a corrupted snapshot never clears or partially mutates the active run.
+--- Returns `true, nil` if valid, or `false, errMsg` if malformed.
+function Snapshot.validate(world, snapshot, opts)
+    opts = opts or {}
+    if type(snapshot) ~= "table" or snapshot.version ~= Snapshot.FORMAT_VERSION then
+        return false, "ECS Snapshot.import: unsupported or invalid snapshot version"
+    end
+
+    local entityCount = snapshot.entityCount
+    if entityCount == nil then
+        entityCount = 0
+    end
+    if not isNonNegInt(entityCount) then
+        return false, "ECS Snapshot.import: invalid entityCount"
+    end
+    local neededSlots = opts.append and (world:getAliveCount() + entityCount) or entityCount
+    if neededSlots > world.maxEntities then
+        return false, "ECS Snapshot.import: entityCount exceeds world.maxEntities"
+    end
+
+    local soaEntries = snapshot.soa
+    if soaEntries ~= nil then
+        if type(soaEntries) ~= "table" then
+            return false, "ECS Snapshot.import: snapshot.soa must be a table"
+        end
+        for s = 1, #soaEntries do
+            local entry = soaEntries[s]
+            if type(entry) ~= "table" or type(entry.name) ~= "string" then
+                return false, "ECS Snapshot.import: malformed SoA entry at index " .. tostring(s)
+            end
+            local store = world:getSoA(entry.name)
+            if not store and opts.strict then
+                return false, "ECS Snapshot.import: unregistered SoA store '" .. entry.name .. "'"
+            end
+            if type(entry.entities) ~= "table" or type(entry.values) ~= "table" then
+                return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' missing entities/values tables"
+            end
+            local expectedCols = store and store.fieldCount or 0
+            if entry.fields ~= nil then
+                if type(entry.fields) ~= "table" then
+                    return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' fields must be a table"
+                end
+                for f = 1, #entry.fields do
+                    if type(entry.fields[f]) ~= "string" then
+                        return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' has non-string field name"
+                    end
+                    if type(entry.values[f]) ~= "table" then
+                        return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' column " .. tostring(f) .. " must be a table"
+                    end
+                end
+            elseif store then
+                for f = 1, expectedCols do
+                    if entry.values[f] ~= nil and type(entry.values[f]) ~= "table" then
+                        return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' column " .. tostring(f) .. " must be a table"
+                    end
+                end
+            end
+            local entities = entry.entities
+            for i = 1, #entities do
+                if not isValidLogicalId(entities[i], entityCount) then
+                    return false, "ECS Snapshot.import: SoA entry '" .. entry.name .. "' has out-of-range logical entity index"
+                end
+            end
+        end
+    end
+
+    local storeEntries = snapshot.stores
+    if storeEntries ~= nil then
+        if type(storeEntries) ~= "table" then
+            return false, "ECS Snapshot.import: snapshot.stores must be a table"
+        end
+        for s = 1, #storeEntries do
+            local entry = storeEntries[s]
+            if type(entry) ~= "table" or type(entry.name) ~= "string" then
+                return false, "ECS Snapshot.import: malformed store entry at index " .. tostring(s)
+            end
+            local store = world:getStore(entry.name)
+            if not store and opts.strict then
+                return false, "ECS Snapshot.import: unregistered SparseSet store '" .. entry.name .. "'"
+            end
+            if type(entry.entities) ~= "table" or type(entry.data) ~= "table" then
+                return false, "ECS Snapshot.import: store entry '" .. entry.name .. "' missing entities/data tables"
+            end
+            local entities = entry.entities
+            for i = 1, #entities do
+                if not isValidLogicalId(entities[i], entityCount) then
+                    return false, "ECS Snapshot.import: store entry '" .. entry.name .. "' has out-of-range logical entity index"
+                end
+            end
+        end
+    end
+
+    return true, nil
+end
+
+--- Import a previously exported snapshot table into `world` atomically.
+--- Runs full structural pre-validation (`Snapshot.validate`) BEFORE clearing existing entities,
+--- so a corrupted snapshot never wipes the current live game.
 --- Clears existing entities by default (`opts.append = true` keeps existing entities).
 --- Newly added SoA fields missing from an older snapshot are filled with `opts.soaDefaults[storeName][fieldName]`
 --- or `opts.defaultMissingSoAValue` (defaults to `0.0`) so numeric SoA arrays never contain `nil` holes.
@@ -126,8 +232,9 @@ end
 --- @return table logicalToId (1..N logical index -> new packedEntityId)
 function Snapshot.import(world, snapshot, opts)
     opts = opts or {}
-    if type(snapshot) ~= "table" or snapshot.version ~= Snapshot.FORMAT_VERSION then
-        error("ECS Snapshot.import: unsupported or invalid snapshot version")
+    local valid, errMsg = Snapshot.validate(world, snapshot, opts)
+    if not valid then
+        error(errMsg)
     end
 
     if not opts.append then

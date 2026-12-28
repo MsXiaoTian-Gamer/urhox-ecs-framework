@@ -588,14 +588,168 @@ do
     local piDef = w2:getSoAIndex("pos", rpDef)
     check(w2:getSoA("pos").rot[piDef] == 1.5, "snapshot opts.soaDefaults applies custom default")
 
-    -- JSON wrapper test with mock cjson
-    local mockJson = {
-        encode = function(t) return t end,
-        decode = function(s) return s end,
+    -- Verify atomic pre-validation: corrupted version=1 snapshot must NOT clear existing live world
+    local preCount = w2:getAliveCount()
+    local prePlayerId = rpDef
+    local corruptedSnap = {
+        version = ECS.Snapshot.FORMAT_VERSION,
+        entityCount = 1,
+        soa = {
+            { name = "pos", fields = { "x", "y" }, entities = { 99 }, values = { { 1 }, { 2 } } }, -- out-of-range index 99!
+        },
+        stores = {},
     }
-    local encoded, _ = ECS.Snapshot.encodeJSON(w1, { soa = { "pos" }, stores = { "tag_player" } }, mockJson)
-    local map3, err3 = ECS.Snapshot.decodeJSON(w2, encoded, nil, mockJson)
-    check(err3 == nil and map3 ~= nil and w2:getAliveCount() == 2, "encodeJSON/decodeJSON roundtrip")
+    local okCorrupt = pcall(ECS.Snapshot.import, w2, corruptedSnap)
+    check(not okCorrupt, "corrupted snapshot with valid version must fail")
+    check(w2:getAliveCount() == preCount and w2:isAlive(prePlayerId), "failed import must NOT clear or mutate live world")
+    check(w2:getSoA("pos").rot[w2:getSoAIndex("pos", prePlayerId)] == 1.5, "live component values must remain intact after failed import")
+
+    -- Verify strict mode rejects unregistered store BEFORE clearing live world
+    local strictSnap = {
+        version = ECS.Snapshot.FORMAT_VERSION,
+        entityCount = 1,
+        soa = {
+            { name = "nonexistent_soa", fields = { "a" }, entities = { 1 }, values = { { 1 } } },
+        },
+        stores = {},
+    }
+    local okStrict = pcall(ECS.Snapshot.import, w2, strictSnap, { strict = true })
+    check(not okStrict and w2:getAliveCount() == preCount and w2:isAlive(prePlayerId), "strict mode failure must NOT clear live world")
+
+    -- Real JSON string round-trip test:
+    -- Inside UrhoX runtime, uses the real global `cjson` directly;
+    -- in standalone Lua 5.4 CLI without cjson, falls back to a real JSON string encoder/parser.
+    local jsonLib = _G.cjson
+    if not jsonLib then
+        local function encodeVal(v)
+            local tv = type(v)
+            if tv == "number" then
+                return tostring(v)
+            elseif tv == "boolean" then
+                return v and "true" or "false"
+            elseif tv == "string" then
+                return string.format("%q", v)
+            elseif tv == "table" then
+                local n = #v
+                local isArr = true
+                local count = 0
+                for k in pairs(v) do
+                    count = count + 1
+                    if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then
+                        isArr = false
+                        break
+                    end
+                end
+                if isArr and count > 0 then
+                    local parts = {}
+                    for i = 1, n do parts[i] = encodeVal(v[i]) end
+                    return "[" .. table.concat(parts, ",") .. "]"
+                else
+                    local parts = {}
+                    for k, val in pairs(v) do
+                        parts[#parts + 1] = string.format("%q:%s", tostring(k), encodeVal(val))
+                    end
+                    return "{" .. table.concat(parts, ",") .. "}"
+                end
+            end
+            return "null"
+        end
+        local function decodeStr(s)
+            if type(s) ~= "string" then error("expected JSON string") end
+            local pos, len = 1, #s
+            local function skipWs()
+                while pos <= len do
+                    local c = string.byte(s, pos)
+                    if c == 32 or c == 9 or c == 10 or c == 13 then pos = pos + 1 else break end
+                end
+            end
+            local parseVal
+            local function parseStr()
+                pos = pos + 1
+                local out = {}
+                while pos <= len do
+                    local c = string.sub(s, pos, pos)
+                    if c == '"' then pos = pos + 1; return table.concat(out) end
+                    if c == '\\' then
+                        pos = pos + 1
+                        local esc = string.sub(s, pos, pos)
+                        out[#out + 1] = (esc == "n" and "\n") or (esc == "t" and "\t") or esc
+                    else
+                        out[#out + 1] = c
+                    end
+                    pos = pos + 1
+                end
+                error("unterminated JSON string")
+            end
+            parseVal = function()
+                skipWs()
+                local c = string.sub(s, pos, pos)
+                if c == '"' then
+                    return parseStr()
+                elseif c == "{" then
+                    pos = pos + 1
+                    local obj = {}
+                    skipWs()
+                    if string.sub(s, pos, pos) == "}" then pos = pos + 1; return obj end
+                    while true do
+                        skipWs()
+                        if string.sub(s, pos, pos) ~= '"' then error("expected object key") end
+                        local k = parseStr()
+                        skipWs()
+                        if string.sub(s, pos, pos) ~= ":" then error("expected :") end
+                        pos = pos + 1
+                        obj[k] = parseVal()
+                        skipWs()
+                        local sep = string.sub(s, pos, pos)
+                        if sep == "}" then pos = pos + 1; return obj end
+                        if sep ~= "," then error("expected , or }") end
+                        pos = pos + 1
+                    end
+                elseif c == "[" then
+                    pos = pos + 1
+                    local arr = {}
+                    skipWs()
+                    if string.sub(s, pos, pos) == "]" then pos = pos + 1; return arr end
+                    while true do
+                        arr[#arr + 1] = parseVal()
+                        skipWs()
+                        local sep = string.sub(s, pos, pos)
+                        if sep == "]" then pos = pos + 1; return arr end
+                        if sep ~= "," then error("expected , or ]") end
+                        pos = pos + 1
+                    end
+                elseif string.sub(s, pos, pos + 3) == "true" then
+                    pos = pos + 4; return true
+                elseif string.sub(s, pos, pos + 4) == "false" then
+                    pos = pos + 5; return false
+                elseif string.sub(s, pos, pos + 3) == "null" then
+                    pos = pos + 4; return nil
+                else
+                    local numStr = string.match(s, "^-?%d+%.?%d*[eE]?[+-]?%d*", pos)
+                    if not numStr or #numStr == 0 then error("invalid JSON token at " .. tostring(pos)) end
+                    pos = pos + #numStr
+                    return tonumber(numStr)
+                end
+            end
+            local res = parseVal()
+            skipWs()
+            if pos <= len then error("trailing JSON characters") end
+            return res
+        end
+        jsonLib = { encode = encodeVal, decode = decodeStr }
+    end
+
+    local encoded, idMapJson = ECS.Snapshot.encodeJSON(w1, { soa = { "pos", "hp" }, stores = { "tag_player" } }, jsonLib)
+    check(type(encoded) == "string" and #encoded > 20 and string.sub(encoded, 1, 1) == "{", "encodeJSON must emit a valid JSON string")
+    local map3, err3 = ECS.Snapshot.decodeJSON(w2, encoded, nil, jsonLib)
+    check(err3 == nil and map3 ~= nil and w2:getAliveCount() == 2, "decodeJSON string roundtrip succeeds")
+    local rp3 = map3[idMapJson[player]]
+    local pi3 = w2:getSoAIndex("pos", rp3)
+    check(w2:has("tag_player", rp3) and w2:getSoA("pos").x[pi3] == 10 and w2:getSoA("pos").y[pi3] == 20 and w2:getSoA("pos").rot[pi3] == 0.0, "decodeJSON preserved data and filled added rot default")
+
+    -- Verify malformed JSON string fails safely without clearing live world
+    local mapBad, errBad = ECS.Snapshot.decodeJSON(w2, "{bad json", nil, jsonLib)
+    check(mapBad == nil and errBad ~= nil and w2:getAliveCount() == 2 and w2:isAlive(rp3), "malformed JSON must fail cleanly without wiping live world")
 end
 
 -- 18. Version & unified export check

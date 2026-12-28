@@ -45,9 +45,11 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
      - `VirtualControls / GameHUD`（虚拟摇杆/按钮）固定在 **`999999`**。
      - 若游戏世界使用自定义 NanoVG 上下文（或拆分世界层 `0` + 飘字特效层 `100`），**必须在 `Start()`（或 `Update()`）中调用 `nvgSetRenderOrder(vg, 0)`，严禁在 `NanoVGRender` 回调内调用**（否则引擎报错 `Cannot modify render order during rendering callback` 并回退为 `-1`）：
      ```lua
+     ---@type NVGContextWrapper|nil
      local vg = nil
 
      local function HandleNanoVGRender(eventType, eventData)
+         if not vg then return end
          local graphics = GetGraphics()
          local dpr = graphics:GetDPR()
          local width = graphics:GetWidth() / dpr
@@ -60,8 +62,10 @@ TapTap 制造项目推荐采用清晰的 4 层 Lua 5.4 解耦结构：`config.lu
 
      -- 在 Start() 中（先创建、设层级，再订阅；游戏 UI 交给 urhox-libs/UI）：
      vg = nvgCreate(1)
-     nvgSetRenderOrder(vg, 0) -- 确保画在 urhox-libs/UI (999990) 下方
-     SubscribeToEvent(vg, "NanoVGRender", HandleNanoVGRender)
+     if vg then
+         nvgSetRenderOrder(vg, 0) -- 确保画在 urhox-libs/UI (999990) 下方
+         SubscribeToEvent(vg, "NanoVGRender", HandleNanoVGRender)
+     end
      ```
    - 在 `HandleUpdate(eventType, eventData)` 中通过 `local dt = eventData:GetFloat("TimeStep")` 读取帧间隔（切勿用 `eventData.TimeStep`），驱动 `state.step(dt)`。
 
@@ -93,7 +97,17 @@ function state.loadRun(jsonStr, bridge)
     end
     if snap.playerIdx ~= nil then
         local maxN = snap.entityCount or 0
-        if type(snap.playerIdx) ~= "number" or snap.playerIdx < 1 or snap.playerIdx > maxN then
+        if type(snap.playerIdx) ~= "number"
+            or snap.playerIdx ~= math.floor(snap.playerIdx)
+            or snap.playerIdx < 1
+            or snap.playerIdx > maxN then
+            return false
+        end
+    end
+    if snap.wave ~= nil then
+        if type(snap.wave) ~= "number"
+            or snap.wave ~= math.floor(snap.wave)
+            or snap.wave < 1 then
             return false
         end
     end

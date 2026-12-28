@@ -1,7 +1,9 @@
 --- UrhoX ECS Framework Automated Self-Test (Lua 5.4)
 --- Run with: lua5.4 skills/urhox-ecs-framework/scripts/test_ecs.lua
 
-package.path = "./skills/urhox-ecs-framework/assets/?.lua;./assets/?.lua;./scripts/?.lua;" .. package.path
+if package and type(package.path) == "string" then
+    package.path = "./skills/urhox-ecs-framework/assets/?.lua;./assets/?.lua;./scripts/?.lua;" .. package.path
+end
 
 local ECS = require("ecs.init")
 
@@ -440,6 +442,7 @@ do
         return {
             SetDeepEnabled = function() end,
             ResetDeepEnabled = function() end,
+            SetPosition = function(_, v) lastPos.x, lastPos.y = v.x, v.y end,
             SetPosition2D = function(_, x, y) lastPos.x, lastPos.y = x, y end,
         }
     end)

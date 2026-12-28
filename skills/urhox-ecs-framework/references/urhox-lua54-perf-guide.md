@@ -95,5 +95,5 @@ local activeCells, cachedBuckets, maxBucket = grid:stats()
 | 单帧总耗时 | `< 16.6 ms` | `urhox-libs/Profiler` P95/P99 帧时间 |
 | ECS 逻辑 + 碰撞耗时 | `< 4.0 ms` | 通过 `world:setPhaseObserver` 分别统计 `fixed_update` / `collision` |
 | 稳态每帧 GC 增量 | `< 0.5 KB/frame` | 连续 300 帧记录 `collectgarbage("count")` 差值或运行 `benchmark.lua` |
-| 同屏 1,000 实体碰撞查询 | `< 1.5 ms` | 检查 `grid:stats()` 的 `maxBucketSize`，调优 `cellSize` 为平均直径 2-4 倍 |
+| 同屏 1,000 实体碰撞查询 | `< 1.5 ms` | 通过 `local _, _, maxBucket = grid:stats()` 检查第 3 个返回值 `maxBucket`，调优 `cellSize` 为平均直径 2-4 倍 |
 | 运行时日志报错 | `0 errors` | 检查 TapTap 制造预览/调试日志面板，确认无 `nvgSetRenderOrder` 或 `nil` 报错 |

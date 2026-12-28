@@ -63,14 +63,14 @@ end
 4. **`cleanup`**：执行帧末清理逻辑。使用 `World:step()` 驱动循环时，框架会在 `cleanup` 阶段结束后**自动调用一次 `world:flush()`**（切勿在 `cleanup` 系统内重复调用）。
 5. **`render_sync`**：同步变换给 `StaticSprite2D` / 3D Node / `StaticModelGroup`，并消费 `ECS.Events` 触发音频/特效。NanoVG 绘制必须放在 `NanoVGRender` 事件回调中（不得在 `render_sync` 中调用）。
 
-## 4. 空间哈希：点实体 vs 跨格大实体（Boss/障碍物）
+## 4. 空间哈希：点实体、跨格大实体（Boss/障碍物）与查询选型
 
 - **普通小实体（直径 ≤ `cellSize`）**：用 `grid:insert(e, x, y)`，单格写入极速零开销。
 - **大实体（Boss、爆炸圈、大型建筑，半径 > `cellSize/2`）**：用 `grid:insertCircle(e, x, y, radius)` 或 `grid:insertAABB(e, minX, minY, maxX, maxY)`，实体写入覆盖的全部格子；查询时 `SpatialHash` 会自动启用基于递增整型 `queryStamp` 的零 GC 去重（同一实体不会在同一查询中重复返回），纯点插入帧则完全不走去重分支。
-- **排除自身（Boids 分离力 / 自动索敌）**：直接传可选参数 `excludeId`：
-  - `grid:queryRadius(x, y, r, hits, selfId)`
-  - `grid:queryCircleExact(x, y, r, pos, hits, selfId)`
-  - `grid:queryNearest(x, y, maxR, pos, filterFn, selfId)`
+- **按碰撞语义选择正确的查询方法（均支持可选 `excludeId` 零闭包排除自身）**：
+  - **变半径 / 大 Boss 圆-圆碰撞（关键！）**：先用宽相 **`grid:queryRadius(bx, by, bulletR, hits, selfId)`** 取出覆盖格子的全部去重候选（因为大 Boss 已通过 `insertCircle` 铺满自身半径覆盖的格子），再在窄相按双方半径之和做精确判定：`(dx*dx + dy*dy) <= (bulletR + col.r[ci])^2`。**切勿**直接用 `queryCircleExact(bx, by, bulletR, ...)` 测大 Boss——该函数只判断实体中心点距离，不计 Boss 自身半径，会漏检边缘命中！
+  - **中心点精确圆查询（AOE 技能 / 经验球吸铁石 / 光环）**：用 **`grid:queryCircleExact(x, y, r, pos, hits, selfId)`** 过滤「实体中心点到 `(x, y)` 距离 ≤ `r`」的活实体（若对象有不可忽略的自身半径，可传入 `r + maxTargetR` 并在外层按 `col.r` 二次过滤）。
+  - **自动索敌 / 塔防最近目标**：用 **`grid:queryNearest(x, y, maxR, pos, filterFn, selfId)`**。
 
 ## 5. 零 GC 定时器、帧事件与 `SoundPlayer` 音频联动
 

@@ -108,8 +108,8 @@ end, 10)
 1. Use `ECS.SpatialHash.new(cellSize)` (`cellSize` ≈ `2x..4x` average entity diameter). Call `grid:clear()` once per collision tick.
 2. Use `grid:insert(e, x, y)` for normal point-sized units, and `grid:insertCircle(e, x, y, r)` / `grid:insertAABB(...)` for large bosses or obstacles larger than `cellSize` (zero-GC stamp deduplication activates automatically).
 3. Query with reusable scratch tables and optional self-exclusion:
-   - Broad-phase: `grid:queryRadius(x, y, radius, hits, selfId)`
-   - Exact circle (generation-checked): `grid:queryCircleExact(x, y, radius, pos, hits, selfId)`
+   - Broad-phase (and variable-radius / large Boss circle-vs-circle hits): `grid:queryRadius(x, y, radius, hits, selfId)` followed by narrow-phase `(dx*dx + dy*dy) <= (rA + rB)^2`
+   - Exact center-point circle filter (AOE/pickups against point entities; does NOT add target radius): `grid:queryCircleExact(x, y, radius, pos, hits, selfId)`
    - Auto-aim / tower targeting: `grid:queryNearest(x, y, maxRadius, pos, filterFn, selfId)`
    - Bitwise layers: `ECS.World.layerMatch(layerA, maskA, layerB, maskB)`
 4. Use `ECS.Timers.new({ maxTimers = 2048 })` with `timers:bindWorld(world)` for weapon cooldowns, DOTs, and wave spawns:

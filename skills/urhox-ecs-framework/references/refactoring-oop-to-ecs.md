@@ -32,7 +32,7 @@
 
 1. 找到所有双层嵌套碰撞循环（如子弹 × 敌人、敌人 × 敌人推挤、塔防找最近目标）：
    - 在 `collision` 阶段开头调用 `grid:clear()` 并插入目标（大 Boss 用 `grid:insertCircle`）。
-   - 用 `grid:queryRadius` / `grid:queryCircleExact` / `grid:queryNearest(..., selfId)` 替换内层遍历，复用模块级 `scratchHits = {}`。
+   - 用 `grid:queryRadius(x, y, r, hits, selfId)` + 窄相 `(rA + rB)^2` 替换变半径/大 Boss 碰撞循环；点中心 AOE/拾取用 `grid:queryCircleExact`；自动索敌用 `grid:queryNearest(..., selfId)`，复用模块级 `scratchHits = {}`。
 2. 找到所有每帧/每次技能创建的倒计时表或匿名回调闭包（如灼烧 DOT、技能 CD、刷怪定时器）：
    - 迁移到 `ECS.Timers`（刷新类 Buff 用 `timers:upsert`），到期事件写入 `ECS.Events` 并在系统里集中消费。
 
@@ -57,6 +57,6 @@
 1. 删除过渡期残留的 `legacy_meta` 表与旧数组。
 2. 挂载 `world:setPhaseObserver` 到 `urhox-libs/Profiler`，压测设计上限实体数，检查：
    - `world:stats(st)` 确认无实体泄露（重开对局 `clearEntities()` + `bridge:releaseAll()` 后归零）；
-   - `grid:stats()` 确认 `maxBucketSize` 合理，波次切换调用 `grid:shrink()`；
+   - `local activeCells, cachedBuckets, maxBucket = grid:stats()` 确认最大单桶实体数 `maxBucket` 合理，波次切换调用 `grid:shrink()`；
    - 暂停弹窗/切后台调用 `world:setPaused(true)`，确认逻辑冻结且 UI 仍可交互；
    - 预览/调试日志面板 `0 errors`。

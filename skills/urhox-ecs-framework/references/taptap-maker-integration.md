@@ -114,8 +114,8 @@ end
 ## 离线测试与 TapTap 制造构建验收
 
 1. **自动化自检**：
-   - 本机有 Lua 5.4 时直接执行 `lua5.4 scripts/test_ecs.lua` 与 `benchmark.lua`。
-   - 无本机 Lua 5.4 时，可在 UrhoX 离线脚本模式（`procedural-lua-headless`）的 `Start()` 中 `pcall(require, "ecs_test_entry")` 后调用 `engine:Exit()` 运行全部断言与基准。
+   - 本机有 Lua 5.4 时直接执行 `lua5.4 scripts/test_ecs.lua` 与 `lua5.4 scripts/benchmark.lua`。
+   - 无本机 Lua 5.4 时，可将本 Skill 自带的 `scripts/test_ecs.lua`（或 `scripts/benchmark.lua`）复制到项目 `scripts/` 目录，在 UrhoX 离线脚本模式（`procedural-lua-headless`）的 `Start()` 中用 `pcall(require, "test_ecs")` 运行全部 18 组断言后调用 `engine:Exit()`（`test_ecs.lua` 已内置对 UrhoX 运行时的兼容保护）。
 2. **构建与试玩检查**：
    - 使用当前环境已配置的 TapTap Maker MCP 构建工具（如 `maker_build_current_directory`）或已安装的本地 CLI 触发构建与预览。如需手动安装或首次联网拉取 CLI 包，**必须先征得用户明确同意**（不要使用 `npx -y` 静默下载并执行 npm 包）。
    - 试玩后务必通过 TapTap 制造的预览/调试日志面板检查运行时输出：确认无 `nil value`、无 `nvgSetRenderOrder` 报错、无组件越界、稳态无 GC 掉帧。

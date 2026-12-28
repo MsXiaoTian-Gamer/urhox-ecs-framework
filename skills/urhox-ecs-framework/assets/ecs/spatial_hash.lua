@@ -147,7 +147,7 @@ function SpatialHash:shrink()
     return removed
 end
 
---- Return diagnostic stats for tuning cellSize: activeCells, cachedBuckets, maxBucketSize.
+--- Return 3 positional values for tuning cellSize: activeCells, cachedBuckets, maxBucket.
 function SpatialHash:stats()
     local buckets = self.buckets
     local cached = 0
@@ -228,7 +228,11 @@ function SpatialHash:queryAABB(minWorldX, minWorldY, maxWorldX, maxWorldY, outId
     return outCount
 end
 
---- Exact circle query with broad-phase grid lookup + squared-distance narrow-phase filter.
+--- Exact center-point circle query with broad-phase grid lookup + squared-distance narrow-phase filter.
+--- Checks distance from entity center `(pos.x, pos.y)` to `(x, y)` <= `radius` (does NOT add the
+--- target entity's own radius; ideal for AOE/pickup/aura checks against point entities).
+--- For variable-radius or large Boss circle-vs-circle collisions inserted with `insertCircle()`,
+--- use `queryRadius()` followed by narrow-phase `(dx*dx + dy*dy) <= (rA + rB)^2`.
 --- Generation-checked against `posStore` (`posStore.dense[pi] == id`).
 --- Automatically deduplicates multi-cell entities and optionally skips `excludeId`.
 --- Writes matching live entity IDs into caller-provided `outIds` starting at index 1 (zero GC).

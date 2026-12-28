@@ -123,7 +123,7 @@ end
 ## 上传到 TapTap 制造 SkillHub 注意事项
 
 - SkillHub 发布页读取云端工作区的 `/workspace/.agent/skills/<目录名>`。
-- 本地可先运行 `bash skills/urhox-ecs-framework/scripts/package_skill.sh --hub` 生成纯净上传目录 `dist/skillhub/urhox-ecs-framework/`：
-  - 自动排除 `.sh`、`.zip`、`.DS_Store`；
-  - 自动校验所有文件均 **≤ 500 KB**；
-  - 将纯净目录内的 `.md` 与 `.lua` 文件拖入 TapTap 制造「文档 / Skill → Skill」对应子目录，发布前点击「嗒啦啦帮填」确认全部文件就位。
+- 在项目的「文档 / Skill → Skill」面板上传文件时，直接上传纯文本 `.md` 与 `.lua` 源文件并拖入对应子目录：
+  - 不上传 `.sh` 脚本或嵌套 `.zip` 压缩包；
+  - 单个文件不超过 **500 KB**；
+  - 发布前确认云端目录包含 `SKILL.md` 与全部依赖文件，点击「嗒啦啦帮填」核对无误后再提交发布。

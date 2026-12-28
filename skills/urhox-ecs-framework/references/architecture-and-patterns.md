@@ -84,6 +84,11 @@ end
 不要在 `collision` 循环里直接调 `SoundSource:Play()`（同帧击杀 40 个敌人会瞬间爆音并卡顿），而是先写入 `ECS.Events`，在 `render_sync` 中消费并交给 UrhoX 自带的 `urhox-libs/Audio/SoundPlayer`（自带同名并发上限、语音池抢占与音高抖动）：
 
 ```lua
+local SoundPlayer = require("urhox-libs.Audio.SoundPlayer")
+-- 初始化阶段一次性配置语音池并注册音效（预设来自 SoundSynth 或项目音频资源）:
+-- SoundPlayer.Init({ scene = scene, voices = { World = 16, Near = 8, Dry = 4 } })
+-- SoundPlayer.Register("explosion", { bus = "Near", max = 5, priority = 7 })
+
 -- collision 阶段：零分配入队
 events:push(EVENT_KILL, x, y, enemyKind, enemyId)
 
@@ -92,7 +97,7 @@ local killSfxBudget = 3
 for i = 1, events.count do
     if events.type[i] == EVENT_KILL and killSfxBudget > 0 then
         killSfxBudget = killSfxBudget - 1
-        soundPlayer:play("enemy_die") -- 由 SoundPlayer 进一步做语音池与音高微调
+        SoundPlayer.Play("explosion") -- 由 SoundPlayer 进一步做语音池抢占与变体/音高微调
     end
 end
 events:clear()

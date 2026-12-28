@@ -146,4 +146,4 @@ end, 10)
 - **UrhoX `REPLICATED` node default & `SetEnabled(false)`**: Always pass `LOCAL` when creating visual pool nodes, and recycle with `SetDeepEnabled(false)` / `ResetDeepEnabled()` (built into `Bridge2D`/`Bridge3D`).
 - **Per-frame `Quaternion` / `Color` / `nvgRGBA` allocation & `Vector3` value semantics**: Reuse scratch `Quaternion` via `FromEulerAngles(...)` and cache `nvgRGBA` / `Color`. Never mutate `node.position.x = ...` directly; always call `node:SetPosition(...)`.
 - **String keys in SpatialHash or RapidJSON numeric map keys**: Never use `cx .. "," .. cy` in spatial hashing, and never serialize sparse numeric-keyed tables with UrhoX `cjson` (keys > 6 digits lose precision via `%g`); use `ECS.Snapshot` dense arrays.
-- **TapTap Maker cloud SkillHub constraints**: Run `bash scripts/package_skill.sh --hub` to export a clean directory containing only `.md` and `.lua` files (no `.sh`, no `.zip`, every file ≤ 500 KB).
+- **TapTap Maker cloud SkillHub constraints**: Upload only plain `.md` and `.lua` files directly into your cloud Skill folder (omit `.sh` scripts and nested `.zip` archives; keep every file ≤ 500 KB).
